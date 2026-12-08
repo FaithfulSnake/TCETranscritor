@@ -28,9 +28,30 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: shellcheck
-        run: shellcheck -S warning instalar.sh tce/tce testes/rodar.sh testes/termux-ci.sh
+        run: shellcheck -S warning instalar.sh tce/tce testes/rodar.sh testes/termux-ci.sh testes/rapidos.sh
       - name: Python compila
-        run: python3 -m py_compile tce/motor.py tce/tce_windows.py testes/yt-dlp-falso
+        run: python3 -m py_compile tce/motor.py tce/tce_windows.py testes/yt-dlp-falso testes/whisper-falso testes/unidade.py
+      - name: Testes rápidos (pauta, erros do YouTube, painel, JavaScript do painel)
+        run: python3 testes/unidade.py
+
+  simulados:
+    # lives simuladas: o YouTube barrando a leitura dos dados, a consulta da situação,
+    # dizendo "acabou" por engano, pedindo idade no meio... (sem YouTube e sem whisper de verdade)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+      - name: Lives simuladas
+        env:
+          SAIDA_TESTES: /tmp/simulados
+        run: bash testes/rapidos.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: resultados-simulados
+          path: /tmp/simulados
 
   motor-linux:
     runs-on: ubuntu-latest
@@ -204,6 +225,8 @@ jobs:
           /bin/bash --version | head -1
           /bin/bash -uc 'eval "$(sed -n "/^limpar_caminho/,/^}/p" tce/tce)"
             r="$(limpar_caminho "$HOME/Downloads/Sessão\ teste.mp3 ")"; echo "[$r]"; [ -f "$r" ]'
+      - name: Testes rápidos no Mac (pauta, YouTube barrado, painel)
+        run: python3 testes/unidade.py
       - name: Velocidade, ajuda, modelos e atalho
         run: |
           ~/.local/bin/tce velocidade

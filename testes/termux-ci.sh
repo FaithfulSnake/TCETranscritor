@@ -28,6 +28,15 @@ sed -i 's/^MODELO_FIEL=.*/MODELO_FIEL="small"/' "$HOME/.config/tce/config"
 tce arquivo "$HOME/sessao-teste.mp3"
 cp "$HOME"/TCE-Transcricoes/*.txt /saida/ 2>/dev/null || true
 grep -qi catilina "$HOME"/TCE-Transcricoes/*.txt
+echo "== pauta pelo comando tce"
+tce pauta "$HOME/src/testes/pauta-exemplo.txt"
+tce pauta mostrar | tee "$HOME/pauta.log"
+grep -q "2.345/2025" "$HOME/pauta.log"
+tce pauta apagar
+echo "== testes rápidos (pauta, YouTube barrado, painel) no Python do Termux"
+python "$HOME/src/testes/unidade.py" "$HOME/src/tce/motor.py"
+echo "== lives simuladas no Termux (YouTube barrando de vários jeitos)"
+PY=python bash "$HOME/src/testes/rapidos.sh"
 echo "== velocidade"
 tce velocidade || true
 echo "== atalhos"

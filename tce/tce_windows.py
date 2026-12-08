@@ -30,6 +30,7 @@ MODELOS = os.path.join(BASE, "modelos")
 DADOS = os.path.join(BASE, "dados")
 CONFIG = os.path.join(BASE, "config.ini")
 TOKEN = os.path.join(BASE, "token.txt")
+COOKIES = os.path.join(BASE, "cookies.txt")
 HF = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main"
 HF_VAD = "https://huggingface.co/ggml-org/whisper-vad/resolve/main"
 VAD_ARQ = "ggml-silero-v6.2.0.bin"
@@ -52,6 +53,8 @@ PADRAO = {
     "REPO": "FaithfulSnake/TCETranscritor",
     "MODELO_NUVEM": "turbo",
     "PARTES_NUVEM": "16",
+    "PAINEL": "auto",          # auto (só ao vivo) | sim | nao: texto ao vivo no navegador
+    "ABRIR_PAINEL": "1",
 }
 
 
@@ -97,7 +100,9 @@ def preparar_ambiente() -> None:
         "TCE_SAIDA": CFG["PASTA_SAIDA"], "TCE_GUARDAR_AUDIO": CFG["GUARDAR_AUDIO"],
         "TCE_YTDLP": exe("yt-dlp"), "TCE_FFMPEG": exe("ffmpeg"), "TCE_FFPROBE": exe("ffprobe"),
         "TCE_REPO": CFG["REPO"], "TCE_TOKEN": TOKEN, "TCE_MODELO_NUVEM": CFG["MODELO_NUVEM"],
-        "TCE_PARTES_NUVEM": CFG["PARTES_NUVEM"],
+        "TCE_PARTES_NUVEM": CFG["PARTES_NUVEM"], "TCE_COOKIES": COOKIES,
+        "TCE_PAINEL": os.environ.get("TCE_PAINEL", CFG["PAINEL"]),
+        "TCE_ABRIR_PAINEL": os.environ.get("TCE_ABRIR_PAINEL", CFG["ABRIR_PAINEL"]),
     })
     if CFG["PROMPT"]:
         os.environ["TCE_PROMPT"] = CFG["PROMPT"]
@@ -371,15 +376,89 @@ def cmd_diagnostico(args):
     print(f"whisper  {w if os.path.exists(w) else 'NÃO ENCONTRADO (rode: tce atualizar)'}")
     print(f"modelos  {', '.join(sorted(os.listdir(MODELOS))) if os.path.isdir(MODELOS) else '-'}")
     print(f"TXT em   {CFG['PASTA_SAIDA']}")
-    print("\nTestando o acesso ao YouTube...")
-    r = subprocess.run([exe("yt-dlp"), "--no-warnings", "--simulate", "-f", "ba/b", "--print",
-                        "%(title)s [%(format_id)s]", "https://www.youtube.com/watch?v=jNQXAC9IVRw"],
-                       capture_output=True, text=True, timeout=300)
-    if r.returncode == 0:
-        negrito(f"YouTube OK: {r.stdout.strip()}")
+    print(f"conta    {'cookies do YouTube instalados' if os.path.exists(COOKIES) else 'sem cookies (opcional: tce cookies)'}")
+    print("\nTestando o acesso ao YouTube (cada jeito, até um funcionar)...")
+    return motor_rodar(["youtube-teste", "--rapido"])
+
+
+def cmd_pauta(args):
+    if args and args[0] in ("mostrar", "ver", "lista"):
+        return motor_rodar(["pauta", "--mostrar"])
+    if args and args[0] in ("apagar", "limpar"):
+        return motor_rodar(["pauta", "--limpar"])
+    if args and args[0] in ("ajuda", "help"):
+        print("""PAUTA - aviso quando um processo da sessão for citado na live
+  tce pauta ARQUIVO   salva a pauta (.docx, .pdf ou .txt do informativo de pauta)
+  tce pauta           escolhe um documento recente de Downloads, ou cola o texto
+  tce pauta mostrar   mostra a pauta salva (e onde cada processo foi citado)
+  tce pauta apagar    apaga a pauta
+Também dá para colar a pauta no painel (botão Pauta) durante a live.""")
         return 0
-    print(motor.explicar_erro_ytdlp(r.stderr))
-    return 1
+    if args:
+        return motor_rodar(["pauta", os.path.expanduser(args[0].strip('"'))])
+    titulo("PAUTA da sessão")
+    pasta = os.path.join(os.path.expanduser("~"), "Downloads")
+    docs = []
+    if os.path.isdir(pasta):
+        for nome in os.listdir(pasta):
+            c = os.path.join(pasta, nome)
+            baixo = nome.lower()
+            if baixo.endswith((".docx", ".pdf", ".txt")) and "cookie" not in baixo and os.path.isfile(c):
+                docs.append((os.path.getmtime(c), c))
+    docs = [c for _, c in sorted(docs, reverse=True)[:8]]
+    if docs:
+        print("Documentos mais recentes de Downloads:")
+        for i, c in enumerate(docs, 1):
+            print(f"  {i}) {os.path.basename(c)}")
+    print("  C) Colar o texto da pauta aqui")
+    print("  0) Cancelar")
+    op = input("Escolha: ").strip().lower()
+    if op == "c":
+        return motor_rodar(["pauta"])
+    if op.isdigit() and 1 <= int(op) <= len(docs):
+        return motor_rodar(["pauta", docs[int(op) - 1]])
+    print("Cancelado.")
+    return 0
+
+
+def cmd_painel(args):
+    url = "http://127.0.0.1:8765/"
+    try:
+        with open(os.path.join(DADOS, "painel_url"), encoding="utf-8") as f:
+            url = f.read().strip() or url
+    except OSError:
+        pass
+    print(f"Painel: {url}\n(funciona enquanto uma transcrição estiver rodando)")
+    motor.abrir_navegador(url)
+    return 0
+
+
+def cmd_cookies(args):
+    if args and args[0] in ("apagar", "remover"):
+        return motor_rodar(["cookies", "--apagar", "--destino", COOKIES])
+    if args and args[0] not in ("ajuda", "help", "como"):
+        rc = motor_rodar(["cookies", args[0].strip('"'), "--destino", COOKIES])
+        return rc or motor_rodar(["youtube-teste", "--rapido"])
+    print("""CONTA DO YOUTUBE (cookies) - resolve de vez "confirme que não é um robô" e "confirme sua idade"
+
+Só precisa fazer uma vez (e de novo se um dia o erro voltar):
+  1) No Chrome/Edge/Firefox, instale a extensão "Get cookies.txt LOCALLY".
+  2) Permita a extensão na janela anônima/InPrivate (detalhes da extensão).
+  3) Abra uma janela ANÔNIMA, entre em youtube.com e faça login com uma conta
+     maior de 18 anos (de preferência uma conta secundária, só para isto).
+  4) Clique na extensão > Export (formato Netscape). O arquivo vai para Downloads.
+  5) FECHE a janela anônima (assim o YouTube não troca os cookies) e rode: tce cookies
+
+O TCE guarda só os cookies do YouTube e oferece apagar o arquivo exportado.
+Para tirar: tce cookies apagar""")
+    try:
+        r = input("\nJá exportou o cookies.txt? Instalar agora? [S/n] ").strip().lower()
+    except EOFError:
+        return 0
+    if r in ("n", "nao", "não"):
+        return 0
+    rc = motor_rodar(["cookies", "--destino", COOKIES])
+    return rc or motor_rodar(["youtube-teste", "--rapido"])
 
 
 def cmd_atualizar(args):
@@ -411,6 +490,9 @@ def cmd_ajuda(args):
   tce nuvem LINK          transcrição integral no GitHub Actions
   tce nuvem-configurar    liga a nuvem (uma vez só)
   tce nuvem-baixar        baixa o TXT mais recente que a nuvem terminou
+  tce pauta [ARQUIVO]     salva a pauta: aviso quando cada processo for citado na live
+  tce painel              abre de novo o texto ao vivo no navegador
+  tce cookies             usa a sua conta do YouTube (resolve robô/idade de vez)
   tce velocidade          mede a velocidade dos modelos neste computador
   tce modelos [baixar N]  lista/baixa modelos (base, small, turbo, large)
   tce diagnostico         confere yt-dlp, YouTube, whisper e modelos
@@ -431,6 +513,9 @@ def cmd_menu(args):
               ("LEGENDA   - legenda do YouTube em TXT (segundos)", cmd_legenda),
               ("NUVEM     - transcrição integral no GitHub", cmd_nuvem),
               ("FIEL      - refazer a última live gravada", cmd_fiel),
+              ("PAUTA     - processos da sessão (aviso quando cada um for citado)", cmd_pauta),
+              ("CONTA     - resolver 'não é um robô' / 'confirme sua idade' do YouTube", cmd_cookies),
+              ("Diagnóstico (testa o YouTube neste computador)", cmd_diagnostico),
               ("Abrir a pasta dos TXT", cmd_pasta),
               ("Testar a velocidade deste computador", cmd_velocidade),
               ("Atualizar", cmd_atualizar),
@@ -466,6 +551,7 @@ COMANDOS = {
     "baixar": cmd_nuvem_baixar, "velocidade": cmd_velocidade,
     "teste": cmd_velocidade, "modelos": cmd_modelos, "diagnostico": cmd_diagnostico,
     "diagnóstico": cmd_diagnostico, "atualizar": cmd_atualizar, "pasta": cmd_pasta,
+    "pauta": cmd_pauta, "painel": cmd_painel, "cookies": cmd_cookies, "conta": cmd_cookies,
     "ajuda": cmd_ajuda, "help": cmd_ajuda, "-h": cmd_ajuda, "--help": cmd_ajuda,
 }
 

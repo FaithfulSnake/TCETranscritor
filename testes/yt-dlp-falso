@@ -1,34 +1,87 @@
 #!/usr/bin/env python3
-"""yt-dlp de mentira para testar o modo AO VIVO sem YouTube.
+"""yt-dlp de mentira para testar o modo AO VIVO (e o download) sem YouTube.
 
 Variáveis de ambiente:
-  FALSO_AUDIO     arquivo de áudio que faz o papel da live
+  FALSO_AUDIO     arquivo de áudio que faz o papel da live / do vídeo
   FALSO_TRECHOS   durações (s) de cada conexão, ex. "40,40": a 1ª cai aos 40 s
                   e a 2ª continua do ponto onde parou (simula queda de rede)
   FALSO_ESTADO    arquivo para guardar quantas conexões já foram feitas
+  FALSO_EXIGE     se definido, o "YouTube" só funciona quando este texto aparece
+                  nos argumentos (ex. "web_embedded" ou "--cookies"); sem ele,
+                  responde "Sign in to confirm you're not a bot"
+  FALSO_IDADE     "1": o bloqueio vira "Sign in to confirm your age"
+  FALSO_STATUS    live_status do vídeo (padrão is_live)
+  FALSO_LOG       se definido, anota cada chamada (argumentos) neste arquivo
+  FALSO_SO_INFO   "1": só a leitura dos dados (-J) é barrada; o áudio passa
+  FALSO_PRINT_BARRADO  N: as N primeiras consultas da situação da live (--print) são
+                  barradas (o yt-dlp responde "NA" e reclama de robô)
+  FALSO_PRINT_ERRADO   N: as N primeiras consultas dizem "not_live" por engano
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 
 args = sys.argv[1:]
 estado = os.environ.get("FALSO_ESTADO", "/tmp/yt-dlp-falso.estado")
 trechos = [float(x) for x in os.environ.get("FALSO_TRECHOS", "60").split(",")]
+status = os.environ.get("FALSO_STATUS", "is_live")
 try:
     conexoes = int(open(estado).read().strip() or 0)
 except (OSError, ValueError):
     conexoes = 0
 url = args[-1] if args else ""
+if os.environ.get("FALSO_LOG"):
+    with open(os.environ["FALSO_LOG"], "a") as f:
+        f.write(" ".join(args) + "\n")
+
+if args == ["--version"]:
+    print("2026.12.06")
+    sys.exit(0)
+
+exige = os.environ.get("FALSO_EXIGE", "")
+bloqueado = bool(exige) and exige not in " ".join(args)
+motivo = ("Sign in to confirm your age. This video may be inappropriate for some users."
+          if os.environ.get("FALSO_IDADE") == "1" else
+          "Sign in to confirm you’re not a bot. Use --cookies-from-browser or --cookies for the "
+          "authentication. See  https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp")
 
 if "-J" in args:
-    print(json.dumps({"id": "falso123", "title": "Sessão de teste ao vivo - 05/11/2026",
-                      "channel": "Canal de Teste", "live_status": "is_live",
-                      "webpage_url": url, "upload_date": "20261105"}))
+    if os.environ.get("FALSO_SO_INFO") == "1":
+        bloqueado = True
+    info = {"id": "falso123", "title": "Sessão de teste ao vivo - 05/11/2026",
+            "channel": "Canal de Teste", "live_status": status,
+            "webpage_url": url, "upload_date": "20261105", "extractor_key": "Youtube",
+            "formats": [] if bloqueado else [{"format_id": "91", "ext": "mp4"}]}
+    if bloqueado:
+        print(f"WARNING: [youtube] falso123: {motivo}", file=sys.stderr)
+    print(json.dumps(info))
     sys.exit(0)
 
 if "--print" in args:
-    print("is_live" if conexoes < len(trechos) else "was_live")
+    arq = estado + ".print"
+    try:
+        consultas = int(open(arq).read().strip() or 0)
+    except (OSError, ValueError):
+        consultas = 0
+    with open(arq, "w") as f:
+        f.write(str(consultas + 1))
+    if bloqueado or consultas < int(os.environ.get("FALSO_PRINT_BARRADO", "0") or 0):
+        print(f"WARNING: [youtube] falso123: {motivo}", file=sys.stderr)
+        print("NA")
+    elif consultas < int(os.environ.get("FALSO_PRINT_ERRADO", "0") or 0):
+        print("not_live")
+    else:
+        print(status if conexoes < len(trechos) else "was_live")
+    sys.exit(0)
+
+if bloqueado:
+    print(f"ERROR: [youtube] falso123: {motivo}", file=sys.stderr)
+    sys.exit(1)
+
+if "--write-subs" in args:
+    print("[info] falso123: There are no subtitles for the requested languages")
     sys.exit(0)
 
 if "-o" in args and args[args.index("-o") + 1] == "-":
@@ -41,6 +94,12 @@ if "-o" in args and args[args.index("-o") + 1] == "-":
            "-ss", str(inicio), "-t", str(trechos[conexoes]), "-i", os.environ["FALSO_AUDIO"],
            "-vn", "-c:a", "aac", "-b:a", "64k", "-f", "mpegts", "pipe:1"]
     sys.exit(subprocess.call(cmd))
+
+if "-o" in args:   # download de vídeo gravado
+    modelo = args[args.index("-o") + 1]
+    destino = modelo.replace("%(format_id)s", "140").replace("%(ext)s", "m4a")
+    shutil.copyfile(os.environ["FALSO_AUDIO"], destino)
+    sys.exit(0)
 
 print("yt-dlp-falso: argumentos não previstos: " + " ".join(args), file=sys.stderr)
 sys.exit(2)

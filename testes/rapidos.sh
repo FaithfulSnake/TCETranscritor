@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# Testes de ponta a ponta SEM YouTube e SEM whisper de verdade (uns 5 minutos):
+# simulam o pior da live — YouTube barrando a leitura dos dados, barrando a consulta
+# da situação, dizendo "acabou" por engano no meio da sessão, barrando a captura até
+# achar o jeito certo — e conferem a pauta, o painel e o TXT.
+# Precisa de: python3, ffmpeg. Variáveis: PY, SAIDA_TESTES.
+set -uo pipefail
+RAIZ="$(cd "$(dirname "$0")/.." && pwd)"
+MOTOR="$RAIZ/tce/motor.py"
+PY="${PY:-python3}"
+T="${SAIDA_TESTES:-$(mktemp -d)}"
+mkdir -p "$T"
+export TCE_SEM_ATUALIZAR=1 TCE_ABRIR_PAINEL=0 TCE_NOTIFICAR=0 TCE_AVISO_PAUTA=0
+unset TCE_PAUTA TCE_COOKIES 2>/dev/null || true
+: > "$T/modelo-falso.bin"
+ffmpeg -nostdin -loglevel error -y -f lavfi -i "sine=frequency=300:duration=90" -c:a aac "$T/audio.m4a"
+URL="https://www.youtube.com/watch?v=falso123"
+falhas=0
+checar() {  # checar "descrição" comando...
+  local desc="$1"; shift
+  if "$@"; then echo "  OK    $desc"; else echo "  FALHA $desc"; falhas=$((falhas + 1)); fi
+}
+comum() {  # comum PASTA PORTA
+  echo --whisper "$RAIZ/testes/whisper-falso" --modelo "$T/modelo-falso.bin" --ytdlp "$RAIZ/testes/yt-dlp-falso" \
+       --dados "$1/dados" --pasta-saida "$1/saida" --cookies "$T/sem-cookies.txt" --nao-abrir --porta-painel "$2"
+}
+segundos_pcm() { "$PY" -c 'import os,sys,glob; f=glob.glob(sys.argv[1]+"/dados/sessoes/*/audio16k.pcm"); print(int(os.path.getsize(f[0])/32000) if f else 0)' "$1"; }
+sem_traceback() { ! grep -q "Traceback" "$1"; }
+
+echo "== A. live com pauta; YouTube barra a consulta da situação e diz 'acabou' por engano no meio"
+A="$T/a"; mkdir -p "$A"
+"$PY" "$MOTOR" pauta "$RAIZ/testes/pauta-exemplo.txt" --dados "$A/dados" > "$A/pauta.log" 2>&1
+checar "pauta carregada (4 processos)" grep -q "4 processo" "$A/pauta.log"
+# 3 conexões de 25 s; 1ª consulta da situação barrada; 2ª diz "not_live" por engano
+# shellcheck disable=SC2046
+FALSO_AUDIO="$T/audio.m4a" FALSO_TRECHOS="25,25,25" FALSO_ESTADO="$A/falso" \
+FALSO_PRINT_BARRADO=1 FALSO_PRINT_ERRADO=2 FALSO_FALAS="$RAIZ/testes/falas.txt" FALSO_CONTADOR="$A/contador" \
+  timeout 400 "$PY" "$MOTOR" aovivo "$URL" $(comum "$A" 18801) > "$A/saida.log" 2>&1 &
+pid=$!
+api=""
+for _ in $(seq 1 240); do
+  if grep -q "transcrito até" "$A/saida.log" 2>/dev/null; then
+    api="$("$PY" -c 'import json,urllib.request; print(len(json.load(urllib.request.urlopen("http://127.0.0.1:18801/api", timeout=10))["pars"]))' 2>/dev/null)"
+    break
+  fi
+  sleep 1
+done
+wait "$pid"; rc=$?
+cat "$A/saida.log"
+h="$(ls "$A"/saida/*"AO VIVO.txt" 2>/dev/null | head -1)"
+checar "terminou sem erro (rc=$rc)" test "$rc" -eq 0
+checar "painel entregou o texto durante a live (${api:-0} parágrafos)" test "${api:-0}" -ge 1
+checar "não parou no 'acabou' falso: gravou as 3 conexões ($(segundos_pcm "$A") s)" test "$(segundos_pcm "$A")" -ge 70
+checar "TXT ao vivo criado" test -s "$h"
+checar "avisou o processo 2.345/2025 (por extenso)" grep -q ">>> PAUTA (CERTEZA ALTA): processo 2.345/2025" "$A/saida.log"
+checar "avisou o processo 4517/2025" grep -q ">>> PAUTA (CERTEZA ALTA): processo 4517/2025" "$A/saida.log"
+checar "marca [PAUTA] no TXT" grep -q "^\[[0-9:]*\] \[PAUTA: processo 2.345/2025 citado aqui" "$h"
+checar "não confundiu R\$ 2.345,00 com processo" test "$(grep -c '>>> PAUTA.*2.345/2025' "$A/saida.log")" -eq 1
+checar "resumo da pauta no fim do TXT" grep -q "PROCESSOS DA PAUTA" "$h"
+checar "marcou a queda de conexão" grep -q "conexão com a live caiu" "$h"
+checar "sem erro interno" sem_traceback "$A/saida.log"
+
+echo "== B. YouTube barra os dados da live e a captura até o último jeito (TV)"
+B="$T/b"; mkdir -p "$B"
+# shellcheck disable=SC2046
+FALSO_AUDIO="$T/audio.m4a" FALSO_TRECHOS="20" FALSO_ESTADO="$B/falso" FALSO_SO_INFO=1 FALSO_EXIGE=tv_simply \
+  timeout 400 "$PY" "$MOTOR" aovivo "$URL" $(comum "$B" 18802) --pauta nao > "$B/saida.log" 2>&1
+rc=$?
+cat "$B/saida.log"
+h="$(ls "$B"/saida/*"AO VIVO.txt" 2>/dev/null | head -1)"
+checar "terminou sem erro (rc=$rc)" test "$rc" -eq 0
+checar "começou mesmo sem os dados da live" grep -q "Vou começar assim mesmo" "$B/saida.log"
+checar "conectou depois de trocar de jeito" grep -q "(conectado à live)" "$B/saida.log"
+checar "texto transcrito" grep -q "^\[00:00:[0-9][0-9]\] Senhor presidente" "$h"
+checar "sem erro interno" sem_traceback "$B/saida.log"
+
+echo "== C. bloqueio total por idade, sem conta: desiste com calma e explica (espera curta)"
+C="$T/c"; mkdir -p "$C"
+# shellcheck disable=SC2046
+FALSO_AUDIO="$T/audio.m4a" FALSO_ESTADO="$C/falso" FALSO_EXIGE=--cookies FALSO_IDADE=1 \
+  timeout 300 "$PY" "$MOTOR" aovivo "$URL" $(comum "$C" 18803) --pauta nao --espera-live 60 > "$C/saida.log" 2>&1
+cat "$C/saida.log"
+checar "explica e indica 'tce cookies'" grep -q "tce cookies" "$C/saida.log"
+checar "sem erro interno" sem_traceback "$C/saida.log"
+
+echo "== E. live com idade: a conta é configurada no meio (outra sessão) e a captura usa sozinha"
+E="$T/e"; mkdir -p "$E"
+# shellcheck disable=SC2046
+FALSO_AUDIO="$T/audio.m4a" FALSO_TRECHOS="20" FALSO_ESTADO="$E/falso" FALSO_EXIGE=--cookies FALSO_IDADE=1 \
+  timeout 400 "$PY" "$MOTOR" aovivo "$URL" $(comum "$E" 18805) --pauta nao --cookies "$E/cookies.txt" \
+  > "$E/saida.log" 2>&1 &
+pid=$!
+for _ in $(seq 1 120); do
+  grep -q "confirmação de IDADE" "$E/saida.log" 2>/dev/null && break
+  sleep 1
+done
+sleep 5
+printf '# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t2000000000\tSID\tteste\n' > "$E/cookies.txt"
+wait "$pid"; rc=$?
+cat "$E/saida.log"
+h="$(ls "$E"/saida/*"AO VIVO.txt" 2>/dev/null | head -1)"
+checar "terminou sem erro (rc=$rc)" test "$rc" -eq 0
+checar "explicou o problema da idade" grep -q "confirmação de IDADE" "$E/saida.log"
+checar "pegou a conta sem parar a gravação" grep -q "achei a sua conta do YouTube" "$E/saida.log"
+checar "texto transcrito" grep -q "^\[00:00:[0-9][0-9]\] Senhor presidente" "$h"
+checar "sem erro interno" sem_traceback "$E/saida.log"
+
+echo "== D. vídeo gravado: download barrado troca de jeito"
+D="$T/d"; mkdir -p "$D"
+# shellcheck disable=SC2046
+FALSO_AUDIO="$T/audio.m4a" FALSO_ESTADO="$D/falso" FALSO_EXIGE=web_embedded FALSO_STATUS=was_live \
+  timeout 300 "$PY" "$MOTOR" gravada "$URL" $(comum "$D" 18804) --pauta nao > "$D/saida.log" 2>&1
+rc=$?
+cat "$D/saida.log"
+g="$(ls "$D"/saida/*.txt 2>/dev/null | head -1)"
+checar "terminou sem erro (rc=$rc)" test "$rc" -eq 0
+checar "TXT da gravada com texto" grep -q "^\[00:0[0-9]:[0-9][0-9]\] Senhor presidente" "$g"
+checar "sem erro interno" sem_traceback "$D/saida.log"
+
+echo
+if [ "$falhas" -gt 0 ]; then echo "FALHAS: $falhas"; exit 1; fi
+echo "TODOS OS TESTES DE PONTA A PONTA (SIMULADOS) PASSARAM"

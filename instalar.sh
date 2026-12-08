@@ -350,8 +350,16 @@ FIEL_DEPOIS_DA_LIVE="perguntar"
 # Guardar o áudio da live (m4a) junto do TXT depois da versão fiel (1 = sim)
 GUARDAR_AUDIO=1
 
-# Notificação com o progresso (precisa do app Termux:API instalado): 1 = sim
-NOTIFICAR=0
+# Notificação com o progresso (precisa do app Termux:API): auto = liga se estiver instalado
+NOTIFICAR=auto
+
+# Notificação quando um processo da pauta é citado na live (Termux:API): auto | 1 | 0
+AVISO_PAUTA=auto
+
+# Painel no navegador com o texto ao vivo: auto (só ao vivo) | sim | nao
+PAINEL=auto
+# Abrir o navegador sozinho (1) ou só mostrar o endereço (0)
+ABRIR_PAINEL=1
 
 # Nuvem (GitHub Actions)
 #REPO="FaithfulSnake/TCETranscritor"

@@ -33,8 +33,9 @@ tela, usar o WhatsApp e ouvir outras coisas sem atrapalhar a transcrição.
    no próprio celular, baixa os modelos (~850 MB), mede a velocidade do aparelho e
    testa o acesso ao YouTube. Precisa de uns **3 GB livres**.
 
-Opcionais (também do F-Droid): **Termux:API** (notificação com o progresso; depois
-ponha `NOTIFICAR=1` na configuração) e **Termux:Widget** (atalho na tela inicial).
+Opcionais (também do F-Droid): **Termux:API** (recomendado: notificação com o texto
+ao vivo e o **aviso de processo da pauta por cima do YouTube**; liga sozinho quando
+está instalado) e **Termux:Widget** (atalho na tela inicial).
 
 Antes de sessões longas: Configurações do Android > Apps > Termux > Bateria >
 **Sem restrições**, e deixe o celular na tomada.
@@ -97,6 +98,46 @@ No app do YouTube, abra a live > **Compartilhar** > **Termux** > opção **1 (AO
 - Para parar: **Ctrl+C** (tecla CTRL na barra de cima do Termux, depois C). Ele termina
   de transcrever o que já foi gravado.
 - Quando a live acaba, ele pergunta se você quer a **versão FIEL** (no celular ou na nuvem).
+- Se o YouTube pedir "confirme que não é um robô" ou "confirme sua idade", ele **não
+  para**: tenta sozinho outros jeitos de acesso (app de TV, vídeo incorporado, IPv4/IPv6),
+  atualiza o yt-dlp se precisar e continua insistindo por até 30 minutos. Para resolver
+  de vez, configure a sua conta uma vez: [Conta do YouTube](#conta-do-youtube-robô-e-idade).
+
+### Painel: o texto ao vivo no navegador
+Ao começar o AO VIVO, o navegador do celular abre sozinho em `http://127.0.0.1:8765`
+(se fechar, `tce painel` abre de novo). É uma página que roda **só no seu celular**:
+
+- o texto chegando a cada ~25 s, com o horário, a busca (**Buscar**) e o tamanho da letra;
+- o vídeo da live em cima (botão **Vídeo** liga/desliga);
+- o aviso grande de **processo da pauta sendo relatado** (veja abaixo), com som e vibração;
+- **⋯** > Copiar todo o texto / Baixar o TXT.
+
+Para ver o app do YouTube e o texto ao mesmo tempo, use a **tela dividida** do Android
+(botão dos apps recentes > ícone do app > Tela dividida). A tela fica acesa enquanto o
+painel está aberto. Para não abrir o navegador sozinho: `ABRIR_PAINEL=0` na configuração;
+para desligar o painel: `PAINEL=nao`.
+
+### Pauta: aviso quando um processo é relatado
+Mande o **informativo de pauta** da sessão para o TCE antes (ou durante) a live, de
+qualquer um destes jeitos:
+
+- no painel, botão **Pauta** > cole o texto (do jeito que estiver, ou só os números) ou
+  escolha o arquivo (.docx, .pdf, .txt);
+- no app de arquivos/WhatsApp: o documento > **Compartilhar** > **Termux**;
+- `tce pauta` (mostra os documentos recentes da pasta Download para escolher, ou cole o texto).
+
+Durante a live, quando o número de um processo da pauta for falado, aparece
+**"Processo 2.345/2025 sendo relatado agora"** no painel (com som), uma notificação por cima
+do YouTube (com o Termux:API) e a marca `[PAUTA: processo ... citado aqui]` no TXT. No fim
+do TXT sai a lista de cada processo da pauta e onde ele foi citado (ou "não identificado").
+
+O detector entende o número dito de vários jeitos: "dois mil trezentos e quarenta e cinco
+barra dois mil e vinte e cinco", "processo 2.345 de 2025", "vinte e três quarenta e cinco
+barra vinte e cinco", algarismo por algarismo, e aceita **um algarismo trocado, faltando ou
+sobrando** (relator enrolado ou erro da transcrição), usando o ano, a palavra "processo" e o
+nome do município/responsável da pauta como confirmação. Valores em reais e "julgou 2.345
+processos" não disparam aviso. Cada aviso diz a força da pista: **certeza alta**,
+**provável** ou **talvez** (discreto, sem som). A pauta salva vale por 7 dias.
 
 ### Sessão gravada (live que já terminou ou qualquer vídeo)
 Compartilhar > Termux > **2 (FIEL)** no celular, ou **3 (NUVEM)** para ficar pronto mais rápido.
@@ -129,6 +170,10 @@ Link:   https://www.youtube.com/watch?v=...
 | `tce fiel` | versão fiel da última live gravada, no celular |
 | `tce legenda LINK` | legenda do YouTube em TXT |
 | `tce arquivo` | vídeo ou áudio que já está no celular: mostra os mais recentes para escolher pelo número (ou: arquivo > Compartilhar > Termux > EDIT) |
+| `tce pauta [ARQUIVO]` | salva a pauta da sessão (aviso quando cada processo for citado); `tce pauta mostrar` / `apagar` |
+| `tce painel` | abre de novo o texto ao vivo no navegador |
+| `tce cookies` | usa a sua conta do YouTube (resolve "não é um robô" e "confirme sua idade") |
+| `tce diagnostico` | testa cada jeito de acesso ao YouTube neste celular |
 | `tce velocidade` | mede quanto tempo cada modelo leva neste celular |
 | `tce atualizar` | atualiza (rode se o YouTube começar a dar erro) |
 | `tce ajuda` | todos os comandos |
@@ -178,6 +223,29 @@ sigiloso, use a transcrição no celular, que não sai do aparelho.
 Também dá para rodar pela aba **Actions** > **Transcrever na nuvem** > *Run workflow*,
 colando um link direto de arquivo de áudio.
 
+## Conta do YouTube (robô e idade)
+
+Sem conta, às vezes o YouTube responde "Sign in to confirm you're not a bot" (desconfia
+da conexão) ou "Sign in to confirm your age". O TCE já tenta sozinho outros jeitos de acesso
+e atualiza o yt-dlp, mas o que resolve **de vez** é usar uma conta (uma vez só):
+
+1. Instale o **Firefox** no celular e, nele, a extensão **cookies.txt**
+   (menu > Extensões). Nas configurações da extensão, permita usar em **abas privativas**.
+2. Abra uma **aba privativa**, entre em youtube.com e faça login com uma conta **maior de
+   18 anos** (de preferência uma conta secundária, só para isto).
+3. Toque na extensão > **Export** > *Current site*: o `cookies.txt` vai para a pasta Download.
+4. **Feche a aba privativa** (assim o YouTube não troca os cookies) e rode `tce cookies`.
+
+O TCE guarda **só os cookies do YouTube**, num arquivo que só você lê
+(`~/.config/tce/cookies.txt`), oferece apagar o arquivo exportado (ele tem os cookies de
+todos os sites) e testa o acesso na hora. No computador é igual, numa janela anônima, com a
+extensão *Get cookies.txt LOCALLY*. Se um dia o erro voltar, exporte de novo. Para tirar:
+`tce cookies apagar`.
+
+**Live já rodando e o YouTube pediu idade?** Não pare nada: abra outra sessão do Termux
+(deslize da esquerda > *NEW SESSION*) e rode `tce cookies`. A gravação que está tentando
+conectar passa a usar a conta sozinha, na próxima tentativa.
+
 ## Limites reais
 
 - É transcrição automática: pode errar nomes próprios, números de processo e termos
@@ -194,7 +262,9 @@ colando um link direto de arquivo de áudio.
 
 | Problema | Solução |
 |---|---|
-| `Sign in to confirm you're not a bot` | `tce atualizar`; tente de novo depois de alguns minutos ou troque Wi-Fi/dados móveis |
+| `Sign in to confirm you're not a bot` ou `confirm your age` | o TCE já insiste sozinho; para resolver de vez, `tce cookies` ([Conta do YouTube](#conta-do-youtube-robô-e-idade)). Também ajuda trocar Wi-Fi/dados móveis |
+| O painel não abriu | `tce painel` (ou digite `127.0.0.1:8765` no navegador) |
+| O aviso da pauta não apareceu | `tce pauta mostrar` confere se a pauta está salva e se os números foram reconhecidos (formato `1234/2025`) |
 | `Illegal instruction` ou erro estranho do whisper | `tce reparar` |
 | `[Process completed (signal 9)]` ou o Termux fechou sozinho | bateria **sem restrições** para o Termux e não feche a sessão do Termux; no Android 14+, Opções do desenvolvedor > *Desativar restrições de processos filhos*. Depois, rode o mesmo comando: ele continua de onde parou |
 | Não acho o TXT | `tce pasta` mostra onde está (normalmente Download/TCE-Transcricoes) |

@@ -8,6 +8,7 @@ MOTOR="$RAIZ/tce/motor.py"
 PY="${PY:-python3}"
 T="${SAIDA_TESTES:-$(mktemp -d)}"
 mkdir -p "$T"
+export TCE_SEM_ATUALIZAR=1 TCE_ABRIR_PAINEL=0
 comum=(--whisper "$WHISPER" --modelo "$MODELO" --vad-modelo "$VAD"
        --dados "$T/dados" --pasta-saida "$T/saida" --threads "${THREADS:-4}")
 falhas=0

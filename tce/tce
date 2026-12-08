@@ -22,7 +22,10 @@ MODELO_FIEL="turbo"
 THREADS=""
 FIEL_DEPOIS_DA_LIVE="perguntar"     # perguntar | celular | nuvem | nao
 GUARDAR_AUDIO=1
-NOTIFICAR=0
+NOTIFICAR=auto                      # notificação com o progresso: auto | 1 | 0
+AVISO_PAUTA=auto                    # notificação quando um processo da pauta é citado: auto | 1 | 0
+PAINEL=auto                         # auto (só ao vivo) | sim | nao: texto ao vivo no navegador
+ABRIR_PAINEL=1                      # 1: abre o navegador sozinho; 0: só mostra o endereço
 PROMPT=""
 REPO=""
 MODELO_NUVEM="turbo"
@@ -55,6 +58,10 @@ if [ -z "$THREADS" ]; then
   if [ -n "${PREFIX:-}" ]; then THREADS=$(( n >= 4 ? 4 : n ))     # celular: 4 núcleos grandes
   else THREADS=$(( n >= 8 ? 8 : n )); fi
 fi
+TEM_NOTIFICACAO=0
+command -v termux-notification >/dev/null 2>&1 && TEM_NOTIFICACAO=1
+[ "$NOTIFICAR" = "auto" ] && NOTIFICAR=$TEM_NOTIFICACAO
+[ "$AVISO_PAUTA" = "auto" ] && AVISO_PAUTA=$TEM_NOTIFICACAO
 if [ -z "$REPO" ]; then
   REPO=$(git -C "$TCE_APP" remote get-url origin 2>/dev/null \
          | sed -E 's#^.*github\.com[:/]+##; s#\.git$##' || true)
@@ -74,7 +81,9 @@ fi
 export TCE_DADOS TCE_WHISPER="$WHISPER" TCE_VAD="$MODELOS_DIR/$VAD_ARQ" \
        TCE_THREADS="$THREADS" TCE_SAIDA="$PASTA_SAIDA" TCE_NOTIFICAR="$NOTIFICAR" \
        TCE_GUARDAR_AUDIO="$GUARDAR_AUDIO" TCE_REPO="$REPO" TCE_TOKEN \
-       TCE_MODELO_NUVEM="$MODELO_NUVEM" TCE_PARTES_NUVEM="$PARTES_NUVEM"
+       TCE_MODELO_NUVEM="$MODELO_NUVEM" TCE_PARTES_NUVEM="$PARTES_NUVEM" \
+       TCE_PAINEL="${TCE_PAINEL:-$PAINEL}" TCE_ABRIR_PAINEL="${TCE_ABRIR_PAINEL:-$ABRIR_PAINEL}" \
+       TCE_AVISO_PAUTA="${TCE_AVISO_PAUTA:-$AVISO_PAUTA}"
 [ -n "$PROMPT" ] && export TCE_PROMPT="$PROMPT"
 export TCE_WHISPER_EXTRA="${TCE_WHISPER_EXTRA-$WHISPER_EXTRA}"   # a variável de ambiente vale mais
 
@@ -294,6 +303,14 @@ cmd_arquivo_compartilhado() {  # chamado pelo "Compartilhar > Termux" de um arqu
   titulo "Arquivo recebido"
   echo "$arq"
   echo
+  case "$(printf '%s' "$arq" | tr '[:upper:]' '[:lower:]')" in
+    *.docx|*.pdf|*.txt|*.htm|*.html)
+      echo "Parece um documento. Salvar como a PAUTA da próxima sessão?"
+      echo "(durante a live, o TCE avisa quando cada processo dela for citado)"
+      read -r -p "[S/n] " op
+      case "${op:-s}" in n|N) echo "Cancelado." ;; *) motor pauta "$arq" ;; esac
+      return ;;
+  esac
   echo "  1) FIEL    - transcrição integral no $APARELHO (modelo $MODELO_FIEL)"
   echo "  2) NUVEM   - transcrição integral no GitHub (rápida, grátis)"
   echo "  3) RÁPIDA  - transcrição no $APARELHO com o modelo $MODELO_AOVIVO"
@@ -422,13 +439,22 @@ cmd_atualizar() {
     curl -fsSL "https://raw.githubusercontent.com/$REPO/HEAD/instalar.sh" | bash
     return
   fi
-  git -C "$TCE_APP" pull --ff-only || falha "Não consegui atualizar os scripts (git pull)."
-  if command -v uv >/dev/null 2>&1 && [ -x "$TCE_DADOS/venv/bin/python" ]; then
-    uv pip install --quiet --python "$PY" -U "yt-dlp[default]" || falha "Não consegui atualizar o yt-dlp."
-  else
-    "$PY" -m pip install -U --quiet "yt-dlp[default]" || falha "Não consegui atualizar o yt-dlp."
+  if ! git -C "$TCE_APP" pull --ff-only --quiet; then
+    # algo mexeu nos arquivos do programa (eles não guardam nada seu): pega a versão do GitHub
+    echo "(acertando os arquivos do programa com a versão do GitHub...)"
+    git -C "$TCE_APP" fetch --quiet origin && git -C "$TCE_APP" reset --hard --quiet "@{u}" \
+      || falha "Não consegui atualizar os scripts (sem internet?). Tente de novo daqui a pouco."
   fi
-  echo "yt-dlp $(yt-dlp --version 2>/dev/null)"
+  echo "scripts: $(git -C "$TCE_APP" log -1 --format='%cd' --date=format:'%d/%m/%Y %H:%M' 2>/dev/null)"
+  # versão mais nova do yt-dlp (o YouTube muda toda semana e o yt-dlp acompanha)
+  if command -v uv >/dev/null 2>&1 && [ -x "$TCE_DADOS/venv/bin/python" ]; then
+    uv pip install --quiet --python "$PY" -U --prerelease allow "yt-dlp[default]" \
+      || falha "Não consegui atualizar o yt-dlp."
+  else
+    "$PY" -m pip install -U --pre --quiet "yt-dlp[default]" || falha "Não consegui atualizar o yt-dlp."
+  fi
+  mkdir -p "$TCE_DADOS" && date +%s > "$TCE_DADOS/ytdlp_atualizado"
+  echo "yt-dlp $("${TCE_YTDLP:-yt-dlp}" --version 2>/dev/null)"
   negrito "Atualizado. (Se o YouTube mudar algo, rodar 'tce atualizar' costuma resolver.)"
 }
 
@@ -441,14 +467,15 @@ cmd_diagnostico() {  # confere se o YouTube está respondendo neste celular
   echo "whisper: $([ -x "$WHISPER" ] && echo "$WHISPER" || echo 'NÃO ENCONTRADO (tce reparar)')"
   echo "modelos: $(ls "$MODELOS_DIR" 2>/dev/null | tr '\n' ' ')"
   echo "TXT em:  $PASTA_SAIDA"
+  echo "conta:   $([ -s "$HOME/.config/tce/cookies.txt" ] && echo 'cookies do YouTube instalados' || echo 'sem cookies (opcional: tce cookies)')"
+  echo "pauta:   $(motor pauta --mostrar 2>/dev/null | head -1)"
   echo
-  echo "Testando o acesso ao YouTube..."
-  local saida
-  if saida="$("$ytdlp" --no-warnings --simulate -f "ba/b" --print "%(title)s [%(format_id)s]" "$teste" 2>&1)"; then
-    negrito "YouTube OK: $saida"
+  echo "Testando o acesso ao YouTube (cada jeito, até um funcionar)..."
+  if motor youtube-teste --rapido; then
     return 0
   fi
-  echo "$saida" | tail -3
+  local saida
+  saida="$("$ytdlp" --no-warnings --simulate -f "ba/b" --print "%(title)s" "$teste" 2>&1)"
   if echo "$saida" | grep -qiE "challenge|javascript|js-runtime|deno|signature"; then
     echo "Tentando com o node no lugar do deno..."
     command -v node >/dev/null 2>&1 || pkg install -y nodejs >/dev/null 2>&1 || true
@@ -461,8 +488,106 @@ cmd_diagnostico() {  # confere se o YouTube está respondendo neste celular
       return 0
     fi
   fi
-  falha "O YouTube não respondeu bem. Tente: tce atualizar; trocar de rede (Wi-Fi/dados) e rodar 'tce diagnostico' de novo."
+  falha "O YouTube não respondeu bem. Tente: tce atualizar; trocar de rede (Wi-Fi/dados); ou tce cookies."
   return 1
+}
+
+cmd_pauta() {
+  checar_instalacao
+  case "${1:-}" in
+    mostrar|ver|lista) motor pauta --mostrar; return ;;
+    apagar|limpar)     motor pauta --limpar; return ;;
+    ajuda|help)
+      cat <<EOF
+PAUTA - aviso quando um processo da sessão for citado na live
+
+  tce pauta ARQUIVO   salva a pauta (.docx, .pdf ou .txt do informativo de pauta)
+  tce pauta           escolhe um documento recente da pasta Download, ou cola o texto
+  tce pauta mostrar   mostra a pauta salva (e onde cada processo foi citado)
+  tce pauta apagar    apaga a pauta
+
+Também dá para colar a pauta no painel (botão Pauta) durante a live, ou
+compartilhar o documento com o Termux (Compartilhar > Termux).
+Durante a live: aviso no painel (com som), notificação por cima do YouTube
+(app Termux:API) e marca [PAUTA: ...] no TXT; no fim do TXT, a lista do que foi citado.
+EOF
+      return ;;
+  esac
+  if [ -n "${1:-}" ]; then
+    local arq; arq="$(limpar_caminho "$1")"
+    [ -f "$arq" ] || { falha "Arquivo não encontrado: $arq"; return 1; }
+    motor pauta "$arq"
+    return
+  fi
+  titulo "PAUTA da sessão"
+  local docs=() d i op pasta
+  while IFS= read -r d; do [ -n "$d" ] && docs+=("$d"); done < <(
+    for pasta in "$HOME/storage/downloads" "$HOME/storage/shared/Download" "$HOME/Downloads" "$HOME/downloads"; do
+      [ -d "$pasta" ] && find "$pasta" -maxdepth 2 -type f \( -iname '*.docx' -o -iname '*.pdf' -o -iname '*.txt' \) \
+        ! -iname '*cookie*' ! -iname '*TRANSCRI*' ! -iname '* - AO VIVO*' ! -iname '* - FIEL*' \
+        ! -iname '* - RÁPIDA*' ! -iname '* - LEGENDA*' 2>/dev/null
+    done | while IFS= read -r d; do
+      printf '%s\t%s\n' "$(stat -c %Y "$d" 2>/dev/null || stat -f %m "$d" 2>/dev/null || echo 0)" "$d"
+    done | sort -rn | head -8 | cut -f2-)
+  if [ ${#docs[@]} -gt 0 ]; then
+    echo "Documentos mais recentes:"
+    for i in "${!docs[@]}"; do printf '  %d) %s\n' "$((i + 1))" "${docs[$i]##*/}"; done
+  fi
+  echo "  C) Colar o texto da pauta aqui"
+  echo "  0) Cancelar"
+  read -r -p "Escolha: " op
+  case "$op" in
+    c|C) motor pauta ;;
+    0|"") echo "Cancelado." ;;
+    *) if [[ "$op" =~ ^[0-9]+$ ]] && [ "$op" -ge 1 ] && [ "$op" -le ${#docs[@]} ]; then
+         motor pauta "${docs[$((op - 1))]}"
+       else echo "Opção inválida."; fi ;;
+  esac
+}
+
+cmd_painel() {  # reabre no navegador a página da transcrição em andamento
+  local url=""
+  [ -s "$TCE_DADOS/painel_url" ] && url="$(head -1 "$TCE_DADOS/painel_url")"
+  url="${url:-http://127.0.0.1:8765/}"
+  echo "Painel: $url"
+  echo "(funciona enquanto uma transcrição estiver rodando no Termux)"
+  if command -v termux-open-url >/dev/null 2>&1; then termux-open-url "$url"
+  elif eh_mac; then open "$url"
+  elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$url" >/dev/null 2>&1 &
+  fi
+}
+
+cmd_cookies() {
+  case "${1:-}" in
+    apagar|remover) motor cookies --apagar; return ;;
+    ajuda|help|como|"") ;;
+    *) motor cookies "$@" && motor youtube-teste --rapido; return ;;
+  esac
+  cat <<EOF
+CONTA DO YOUTUBE (cookies) - resolve de vez "confirme que não é um robô" e "confirme sua idade"
+
+Só precisa fazer uma vez (e de novo se um dia o erro voltar):
+
+No celular (Firefox):
+  1) Instale o Firefox (Play Store) e, nele, a extensão "cookies.txt"
+     (menu > Extensões > procurar "cookies.txt").
+  2) Nas configurações da extensão, permita usar em abas privativas.
+  3) Abra uma ABA PRIVATIVA, entre em youtube.com e faça login com uma conta
+     maior de 18 anos (de preferência uma conta secundária, só para isto).
+  4) Toque na extensão > Export > "Current site". O arquivo vai para Download.
+  5) FECHE a aba privativa (assim o YouTube não troca os cookies) e rode: tce cookies
+
+No computador: o mesmo, numa janela anônima, com a extensão "Get cookies.txt LOCALLY".
+Copie o arquivo para a pasta Download do celular e rode: tce cookies
+
+O TCE guarda só os cookies do YouTube, em ~/.config/tce/cookies.txt (só você lê),
+e oferece apagar o arquivo exportado. Para tirar: tce cookies apagar
+EOF
+  echo
+  local r
+  read -r -p "Já exportou o cookies.txt? Instalar agora? [S/n] " r
+  case "${r:-s}" in n|N) return 0 ;; esac
+  motor cookies && motor youtube-teste --rapido
 }
 
 cmd_reparar() {
@@ -479,8 +604,8 @@ cmd_link() {  # chamado pelo "Compartilhar > Termux"
   echo "Consultando o YouTube..."
   local info
   if ! info="$(motor info "$link" 2>&1)"; then
-    falha "$info"
-    echo "Mesmo assim você pode tentar: 1) ao vivo  2) gravada"
+    echo "(o YouTube não mostrou os dados do vídeo agora; dá para começar assim mesmo:"
+    echo " o TCE insiste sozinho, de vários jeitos)"
   fi
   local TITULO="" STATUS="" DURACAO=""
   eval "$(printf '%s\n' "$info" | grep -E '^(TITULO|STATUS|DURACAO)=')"
@@ -494,6 +619,7 @@ cmd_link() {  # chamado pelo "Compartilhar > Termux"
   case "$STATUS" in
     is_live)     echo "(AO VIVO agora)"; rec=1 ;;
     is_upcoming) echo "(ainda vai começar: o TCE espera e começa sozinho)"; rec=1 ;;
+    "")          rec=1 ;;
     *)           echo "(gravado$dur)"; rec=2 ;;
   esac
   echo
@@ -531,6 +657,9 @@ TCE Transcritor - transcrição de lives e vídeos (offline, grátis)
   tce nuvem fiel          manda a última live gravada para a nuvem
   tce nuvem-configurar    liga a nuvem (uma vez só)
   tce nuvem-baixar        baixa o TXT mais recente que a nuvem terminou
+  tce pauta [ARQUIVO]     salva a pauta: aviso quando cada processo for citado na live
+  tce painel              abre de novo o texto ao vivo no navegador
+  tce cookies             usa a sua conta do YouTube (resolve robô/idade de vez)
   tce velocidade          mede a velocidade dos modelos neste $APARELHO
   tce modelos [baixar N]  lista/baixa modelos (base, small, turbo, large)
   tce atualizar           atualiza scripts e yt-dlp
@@ -557,9 +686,12 @@ cmd_menu() {
     echo "  4) LEGENDA   - legenda do YouTube em TXT (segundos)"
     echo "  5) ARQUIVO   - áudio/vídeo que está no $APARELHO"
     echo "  6) FIEL      - refazer a última live gravada"
-    echo "  7) Testar a velocidade deste $APARELHO"
-    echo "  8) Atualizar"
-    echo "  9) Ajuda"
+    echo "  7) PAUTA     - processos da sessão (aviso quando cada um for citado)"
+    echo "  8) CONTA     - resolver 'não é um robô' / 'confirme sua idade' do YouTube"
+    echo "  9) Atualizar"
+    echo " 10) Diagnóstico (testa o YouTube neste $APARELHO)"
+    echo " 11) Testar a velocidade deste $APARELHO"
+    echo " 12) Ajuda"
     echo "  0) Sair"
     read -r -p "Escolha: " op || exit 0
     case "$op" in
@@ -569,9 +701,12 @@ cmd_menu() {
       4) cmd_legenda ;;
       5) cmd_arquivo ;;
       6) cmd_fiel ;;
-      7) cmd_velocidade ;;
-      8) cmd_atualizar ;;
-      9) cmd_ajuda ;;
+      7) cmd_pauta ;;
+      8) cmd_cookies ;;
+      9) cmd_atualizar ;;
+      10) cmd_diagnostico ;;
+      11) cmd_velocidade ;;
+      12) cmd_ajuda ;;
       0|q|sair) exit 0 ;;
       *) echo "Opção inválida." ;;
     esac
@@ -597,6 +732,9 @@ case "$cmd" in
   atualizar|update)           cmd_atualizar ;;
   reparar)                    cmd_reparar ;;
   diagnostico|diagnóstico)    cmd_diagnostico ;;
+  pauta)                      cmd_pauta "$@" ;;
+  painel)                     cmd_painel ;;
+  cookies|conta|login)        cmd_cookies "$@" ;;
   link)                       cmd_link "$@" ;;
   compartilhado)              cmd_arquivo_compartilhado "$@" ;;
   pasta)                      echo "$PASTA_SAIDA" ;;

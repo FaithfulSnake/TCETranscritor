@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""whisper-cli de mentira: gera um segmento a cada 6 s do WAV (testes rápidos, sem modelo).
+
+FALSO_FALAS     arquivo com uma fala por linha (usadas em ordem, uma por segmento)
+FALSO_CONTADOR  arquivo que guarda quantas falas já foram usadas
+"""
+import json
+import os
+import sys
+import tempfile
+import time
+import wave
+
+a = sys.argv[1:]
+wav = a[a.index("-f") + 1]
+base = a[a.index("-of") + 1]
+with wave.open(wav) as w:
+    dur = w.getnframes() / w.getframerate()
+time.sleep(0.5)
+falas = []
+if os.environ.get("FALSO_FALAS"):
+    falas = [l.strip() for l in open(os.environ["FALSO_FALAS"], encoding="utf-8") if l.strip()]
+cont = os.environ.get("FALSO_CONTADOR") or os.path.join(tempfile.gettempdir(), "whisper-falso.contador")
+segs = []
+t = 0.0
+n = 0
+while t < dur - 1:
+    fim = min(dur, t + 6)
+    n += 1
+    if falas:
+        try:
+            k = int(open(cont).read())
+        except Exception:
+            k = 0
+        open(cont, "w").write(str(k + 1))
+        texto = " " + falas[k % len(falas)]
+    else:
+        texto = f" Senhor presidente, trecho {n} da sessão, processo número {1000 + n} de 2026."
+    segs.append({"offsets": {"from": int(t * 1000), "to": int(fim * 1000)}, "text": texto})
+    t = fim
+json.dump({"transcription": segs}, open(base + ".json", "w"))
