@@ -18,7 +18,13 @@ import time
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MOTOR = sys.argv[1] if len(sys.argv) > 1 else os.path.join(RAIZ, "tce", "motor.py")
-FALSO = os.path.join(RAIZ, "testes", "yt-dlp-falso")
+# cópia do yt-dlp falso apontando para este Python (no Termux não existe /usr/bin/env)
+FALSO = os.path.join(tempfile.mkdtemp(), "yt-dlp-falso")
+with open(os.path.join(RAIZ, "testes", "yt-dlp-falso"), encoding="utf-8") as _f:
+    _codigo = _f.read().split("\n", 1)[1]
+with open(FALSO, "w", encoding="utf-8") as _f:
+    _f.write(f"#!{sys.executable}\n{_codigo}")
+os.chmod(FALSO, 0o755)
 spec = importlib.util.spec_from_file_location("motor", MOTOR)
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
@@ -94,8 +100,35 @@ p3.definir(PAUTA)
 p3.analisar([(10, "vamos ao processo dois mil trezentos e quarenta e cinco")])
 b = p3.analisar([(35, "barra dois mil e vinte e cinco, Bacabal")])
 checar("número partido entre dois blocos ainda é reconhecido", any(x["rotulo"] == "2.345/2025" for x in b), b)
-# texto colado com FIM e pauta vazia
-checar("texto sem processo não vira pauta", m.Pauta(os.path.join(d, "p4.json")).definir("bom dia, sem pauta") == 0)
+# texto colado errado não apaga a pauta boa
+p4 = m.Pauta(os.path.join(d, "p4.json"))
+p4.definir(PAUTA)
+checar("texto sem processo não vira pauta", p4.definir("bom dia, sem pauta") == 0)
+checar("e não apaga a pauta que já estava salva", len(m.Pauta(os.path.join(d, "p4.json")).itens) == 5)
+# "2 mil 345" no fim do bloco anterior não esconde o processo do começo do bloco seguinte
+p6 = m.Pauta(os.path.join(d, "p6.json"))
+p6.definir(PAUTA)
+p6.analisar([(10, "foram 2 mil 345 pessoas, 3 mil 100 e 4 mil 200")])
+checar("número no começo do bloco depois de '2 mil 345'",
+       any(x["rotulo"] == "4567/2024" for x in p6.analisar([(20, "4567 de 2024")])))
+# a cauda de muito tempo atrás não junta com a fala nova (queda de 20 min)
+p7 = m.Pauta(os.path.join(d, "p7.json"))
+p7.definir(PAUTA)
+p7.analisar([(10, "processo 4567")])
+b7 = p7.analisar([(1210, "de 2024 em diante, outro assunto")])
+checar("fala de 20 min depois não completa o número antigo", not any(x["forca"] == "forte" for x in b7), b7)
+# outra transcrição (gravada) não mexe nas citações da live
+viva = m.Pauta(os.path.join(d, "p8.json"))
+viva.definir(PAUTA)
+viva.analisar([(50, "processo 789 de 2026")])
+outra = m.Pauta(os.path.join(d, "p8.json"))
+outra.guardar_mencoes = False
+outra.zerar_mencoes()
+outra.analisar([(70, "processo 2.345/2025")])
+time.sleep(0.05)
+checar("a live não perde as citações quando outra transcrição roda",
+       [mm["t"] for it in m.Pauta(os.path.join(d, "p8.json")).itens for mm in it["mencoes"]] == [50])
+checar("a live não 'recarrega' a mesma pauta à toa", not viva.recarregar_se_mudou())
 # troca da pauta por outro comando é percebida
 p5 = m.Pauta(os.path.join(d, "p5.json"))
 outro = m.Pauta(os.path.join(d, "p5.json"))
@@ -113,6 +146,7 @@ casos_erro = [
     ("ERROR: [youtube] x: Video unavailable. This video has been removed by the uploader", "definitivo"),
     ("ERROR: [youtube] x: Unable to download API page: <urlopen error [Errno -3] Temporary failure in name resolution>", "rede"),
     ("ERROR: [youtube] x: This live event will begin in 10 minutes.", "bloqueio"),
+    ("ERROR: [youtube] x: Private video. Sign in if you've been granted access to this video", "definitivo"),
 ]
 for texto, tipo in casos_erro:
     checar(f"{tipo:<10} <- {texto[18:70]}", m.tipo_erro_yt(texto) == tipo, m.tipo_erro_yt(texto))
@@ -170,6 +204,15 @@ checar("situação barrada pelo YouTube = 'não sei' (não encerra a live)",
 yt, _ = youtube(FALSO_TRECHOS="0")
 open(os.environ["FALSO_ESTADO"], "w").write("1")
 checar("situação: a live terminou", yt.status_live("https://www.youtube.com/watch?v=falso123") == "was_live")
+# a conta configurada com a live já rodando passa a ser usada
+pasta_c = tempfile.mkdtemp()
+yt = m.YouTube(FALSO, pasta_c, os.path.join(pasta_c, "cookies.txt"), atualizar=False)
+checar("sem conta: não há jeito 'cookies'", "cookies" not in [e[0] for e in yt.ordem] and not yt.cookies_novos())
+open(os.path.join(pasta_c, "cookies.txt"), "w").write("# Netscape HTTP Cookie File\n")
+checar("conta criada no meio: passa a usar na hora", yt.cookies_novos() and yt.ordem[yt.i][0] == "cookies")
+# link de canal (sem o código do vídeo) não reaproveita a sessão de outro dia
+b1 = m.info_basica_youtube("https://www.youtube.com/@canal-que-nao-existe-tce/live")
+checar("link de canal: a chave da sessão inclui a data", len(b1["id"]) == 11 and b1["status"] == "is_live")
 # download de vídeo gravado trocando de jeito
 audio = os.path.join(tempfile.mkdtemp(), "a.m4a")
 open(audio, "wb").write(b"\0" * 100)

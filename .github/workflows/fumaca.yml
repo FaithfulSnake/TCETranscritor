@@ -1,0 +1,41 @@
+name: Smoke test (YouTube de verdade)
+
+# Instala do zero num Termux de verdade (aarch64) e usa o YouTube real: diagnóstico,
+# vídeo de sessão do TCE-MA, pauta, 4 minutos de uma live real com o painel, e um vídeo
+# gravado. Rode pela aba Actions (Run workflow) antes de uma sessão importante.
+on:
+  workflow_dispatch:
+    inputs:
+      lives:
+        description: "Lives 24h para testar (separadas por espaço; usa a primeira que estiver no ar)"
+        default: "https://www.youtube.com/@jovempannews/live https://www.youtube.com/@CNNbrasil/live https://www.youtube.com/@RecordNews/live https://www.youtube.com/@SBTNews/live"
+      video_tce:
+        description: "Vídeo de uma sessão do TCE-MA"
+        default: "https://www.youtube.com/watch?v=87I1v1Q_h6E"
+  push:
+    paths: ["testes/fumaca-termux.sh", ".github/workflows/fumaca.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  termux-youtube-real:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - name: Smoke test dentro do Termux (YouTube real)
+        env:
+          LIVES: ${{ github.event.inputs.lives || 'https://www.youtube.com/@jovempannews/live https://www.youtube.com/@CNNbrasil/live https://www.youtube.com/@RecordNews/live https://www.youtube.com/@SBTNews/live' }}
+          VIDEO_TCE: ${{ github.event.inputs.video_tce || 'https://www.youtube.com/watch?v=87I1v1Q_h6E' }}
+        run: |
+          mkdir -p saida && chmod 777 saida
+          tar -C "$GITHUB_WORKSPACE" --exclude=./saida -cf - . | docker run -i --rm --privileged \
+            -v "$PWD/saida:/saida" termux/termux-docker:aarch64 \
+            bash -c 'mkdir -p ~/src && tar -C ~/src -xf - && bash ~/src/testes/fumaca-termux.sh "$0" "$1"' \
+            "$LIVES" "$VIDEO_TCE"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-test-termux
+          path: saida

@@ -155,25 +155,38 @@ def duracao_midia(ffprobe: str, caminho: str) -> float | None:
 
 
 _NOTIFICACAO_OK = True
+_NOTIFICACAO_LIVRE = threading.Lock()
 
 
 def notificar(ativo: bool, titulo: str, texto: str, fixa: bool = True) -> None:
     """Notificação do Android (precisa do app Termux:API). Nunca trava o motor: se o
     app não responder (não instalado), desliga as notificações até o fim."""
-    global _NOTIFICACAO_OK
     if not ativo or not _NOTIFICACAO_OK or not shutil.which("termux-notification"):
         return
     cmd = ["termux-notification", "--id", "tce", "--title", titulo,
            "--content", texto, "--alert-once", "--priority", "low"]
     if fixa:
         cmd.append("--ongoing")
-    try:
-        subprocess.run(cmd, timeout=8, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except subprocess.TimeoutExpired:
-        _NOTIFICACAO_OK = False
-        avisar("   (notificações desligadas: o app Termux:API não respondeu)")
-    except Exception:
-        pass
+    # a do andamento vai em segundo plano (pula se a anterior ainda não respondeu);
+    # a final ("pronto") espera, senão o programa termina antes de ela sair
+    if not _NOTIFICACAO_LIVRE.acquire(timeout=0 if fixa else 10):
+        return
+
+    def enviar():
+        global _NOTIFICACAO_OK
+        try:
+            subprocess.run(cmd, timeout=8, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            _NOTIFICACAO_OK = False
+            avisar("   (notificações desligadas: o app Termux:API não respondeu)")
+        except Exception:
+            pass
+        finally:
+            _NOTIFICACAO_LIVRE.release()
+    if fixa:
+        threading.Thread(target=enviar, daemon=True).start()
+    else:
+        enviar()
 
 
 def avisar_galeria(caminho: str) -> None:
@@ -593,6 +606,8 @@ def tipo_erro_yt(texto: str) -> str:
     """Classifica o erro do yt-dlp: 'rede' (sem internet), 'definitivo' (vídeo privado,
     removido...) ou 'bloqueio' (robô, idade, 403, desafio do YouTube: vale tentar outro jeito)."""
     t = (texto or "").lower()
+    if "private video" in t or "vídeo privado" in t:
+        return "definitivo"
     if "http error 4" in t or "http error 5" in t or "confirm you" in t or "sign in" in t:
         return "bloqueio"
     if any(s in t for s in _ERROS_DEFINITIVOS) and "available, try again later" not in t:
@@ -663,6 +678,11 @@ def versao_ytdlp(ytdlp: str) -> str:
         return ""
 
 
+# A versão "nightly" do yt-dlp (correções do YouTube chegam no mesmo dia). O ".dev0" no
+# pedido libera versão de teste SÓ para o yt-dlp; as dependências ficam nas estáveis.
+PACOTE_YTDLP = "yt-dlp[default]>=2026.12.6.dev0"
+
+
 def comando_atualizar_ytdlp(ytdlp: str) -> list[str] | None:
     """Comando que atualiza este yt-dlp para a versão nightly (que recebe as correções
     para o YouTube antes). Serve para o pip do Termux, o venv do Linux/Mac (pip ou uv)
@@ -670,7 +690,7 @@ def comando_atualizar_ytdlp(ytdlp: str) -> list[str] | None:
     caminho = shutil.which(ytdlp) or ytdlp
     if not os.path.isfile(caminho):
         return None
-    pacote = "yt-dlp[default]"
+    pacote = PACOTE_YTDLP
     if WINDOWS and os.path.basename(os.path.dirname(caminho)).lower() != "scripts":
         return [caminho, "--update-to", "nightly"]        # yt-dlp.exe avulso
     py = None
@@ -692,11 +712,11 @@ def comando_atualizar_ytdlp(ytdlp: str) -> list[str] | None:
     except Exception:
         tem_pip = False
     if tem_pip:
-        return [py, "-m", "pip", "install", "-U", "--pre", "--quiet",
-                "--disable-pip-version-check", pacote]
+        return [py, "-m", "pip", "install", "-U", "--quiet", "--disable-pip-version-check", pacote]
     uv = shutil.which("uv")
     if uv:
-        return [uv, "pip", "install", "--quiet", "--python", py, "-U", "--prerelease", "allow", pacote]
+        return [uv, "pip", "install", "--quiet", "--python", py, "-U",
+                "--prerelease", "if-necessary-or-explicit", pacote]
     return None
 
 
@@ -807,11 +827,11 @@ class YouTube:
         if self.pode_atualizar and atualizar_ytdlp(self.ytdlp, self.dados, horas=self.horas_atualizar):
             self.atualizado_agora = True
 
-    def _json(self, url: str, i: int):
+    def _json(self, url: str, i: int, limite: float = 240):
         cmd = [self.ytdlp, "--skip-download", "--no-playlist", "--ignore-no-formats-error",
                "-J", *self.args(i), url]
         try:
-            r = subprocess.run(cmd, capture_output=True, timeout=240)
+            r = subprocess.run(cmd, capture_output=True, timeout=limite)
         except subprocess.TimeoutExpired:
             return None, "Read timed out (o YouTube demorou demais para responder)"
         err = r.stderr.decode("utf-8", "replace")
@@ -823,16 +843,22 @@ class YouTube:
             j = j["entries"][0]
         return j, err
 
-    def info(self, url: str, rodadas: int = 2) -> dict:
+    def info(self, url: str, rodadas: int = 2, prazo: float | None = None) -> dict:
         """Título, canal, situação (ao vivo, gravado...) e o jeito de acesso que funciona.
-        Na live, rodadas=1: não espera atualizar o yt-dlp (a captura faz isso se precisar)."""
+        Na live, rodadas=1 e prazo curto: não fica esperando (a captura insiste sozinha,
+        continuando dos jeitos que ainda não foram tentados)."""
         self.preparar()
         ultimo = ""
+        inicio = time.time()
         for rodada in range(rodadas):
             for passo in range(len(self.ordem)):
                 i = (self.i + passo) % len(self.ordem)
+                if prazo and passo and time.time() - inicio > prazo:
+                    self.i = i                 # a captura começa por aqui
+                    self.ultimo_tipo = "bloqueio"
+                    raise RuntimeError(explicar_erro_ytdlp(ultimo))
                 for tentativa in range(3):
-                    j, err = self._json(url, i)
+                    j, err = self._json(url, i, min(240, prazo + 30) if prazo else 240)
                     status = (j or {}).get("live_status")
                     if j and (j.get("formats") or status == "is_upcoming"):
                         if passo or rodada:
@@ -844,7 +870,7 @@ class YouTube:
                     tipo = tipo_erro_yt(ultimo)
                     if tipo == "rede" and self.ordem[i][0] in ("ipv4", "ipv6"):
                         tipo = "bloqueio"          # esta rede não tem IPv4/IPv6: outro jeito
-                    if tipo == "rede" and tentativa < 2:
+                    if tipo == "rede" and tentativa < 2 and not (prazo and time.time() - inicio > prazo):
                         avisar("   (sem resposta do YouTube; tentando de novo em 10 s...)")
                         time.sleep(10)
                         continue
@@ -956,7 +982,9 @@ def info_basica_youtube(url: str) -> dict:
         titulo, canal = str(j.get("title") or ""), str(j.get("author_name") or "")
     except Exception:
         pass
-    return {"id": vid or hashlib.sha1(url.encode()).hexdigest()[:11],
+    # link de canal (…/@canal/live) sem o código do vídeo: a data entra na chave, senão a
+    # live da semana seguinte cairia na sessão (já concluída) da semana anterior
+    return {"id": vid or hashlib.sha1(f"{url}|{time.strftime('%Y%m%d')}".encode()).hexdigest()[:11],
             "titulo": titulo or f"Live do YouTube {time.strftime('%d-%m-%Y %Hh%M')}",
             "canal": canal, "duracao": None, "status": "is_live", "data": time.strftime("%Y%m%d"),
             "inicio_live": None, "url": link, "youtube": True}
@@ -1004,7 +1032,7 @@ class Captura(threading.Thread):
     def _aviso_painel(self, texto: str) -> None:
         if self.painel is not None:
             try:
-                self.painel.atualizar(aviso=texto)
+                self.painel.atualizar(aviso_conexao=texto)
             except Exception:
                 pass
 
@@ -1050,10 +1078,11 @@ class Captura(threading.Thread):
         return f
 
     def _ultimo_erro_log(self) -> str:
-        """A linha mais útil do fim do log: o motivo dado pelo YouTube, se houver."""
+        """A linha mais útil do que a última tentativa escreveu no log: o motivo dado pelo
+        YouTube, se houver (mensagens de tentativas antigas não contam)."""
         try:
             with open(self.log, "rb") as f:
-                f.seek(max(0, os.path.getsize(self.log) - 6000))
+                f.seek(max(getattr(self, "_log_ini", 0), os.path.getsize(self.log) - 6000))
                 linhas = [l.strip() for l in f.read().decode("utf-8", "replace").splitlines() if l.strip()]
         except OSError:
             return ""
@@ -1097,6 +1126,11 @@ class Captura(threading.Thread):
                     fp.truncate(tamanho - 1)
             with open(self.pcm, "ab") as saida, open(self.log, "ab") as log:
                 while not self.parar.is_set():
+                    log.flush()
+                    try:
+                        self._log_ini = os.path.getsize(self.log)
+                    except OSError:
+                        self._log_ini = 0
                     ff = self._iniciar(log)
                     recebeu = 0
                     while True:
@@ -1133,8 +1167,10 @@ class Captura(threading.Thread):
                         if self.yt.cookies_novos():
                             avisar("   (achei a sua conta do YouTube; tentando com ela)")
                             falhas = 0
-                        # barrado pelo YouTube: tenta logo outro jeito (na rede ruim, insiste no mesmo)
-                        elif tipo_erro_yt(linha) == "bloqueio" and len(self.yt.ordem) > 1:
+                        # barrado pelo YouTube: tenta logo outro jeito (na rede ruim, insiste no mesmo;
+                        # mas "sem rede" pela IPv4/IPv6 forçada é esse jeito que não serve aqui)
+                        elif (tipo_erro_yt(linha) == "bloqueio" or self.yt.ordem[self.yt.i][0] in ("ipv4", "ipv6")) \
+                                and len(self.yt.ordem) > 1:
                             avisar(f"   (tentando conectar {self.yt.trocar()})")
                             falhas = 0
                             self.trocas += 1
@@ -1410,6 +1446,9 @@ class Pauta:
         self.cauda = ""            # fim do texto anterior (número partido entre dois blocos)
         self.cauda_t = 0.0
         self._mtime = 0.0
+        # só a live grava no arquivo onde cada processo foi citado; as outras transcrições
+        # guardam isso só na memória (não apagam nem misturam as citações da live)
+        self.guardar_mencoes = True
         self._carregar()
 
     def _carregar(self) -> None:
@@ -1435,7 +1474,13 @@ class Pauta:
             return False
         if not mtime or mtime == self._mtime:
             return False
+        dados = ler_json(self.arquivo, None)
+        novos = [(str(it.get("num")), str(it.get("ano", ""))) for it in (dados or {}).get("itens") or []
+                 if isinstance(it, dict) and it.get("num")] if isinstance(dados, dict) else None
         with self.lock:
+            if novos is not None and novos == [(it["num"], it["ano"]) for it in self.itens]:
+                self._mtime = mtime   # a mesma pauta (só anotaram citações): mantém as daqui
+                return False
             self.itens = []
             self._carregar()
             self.cauda = ""
@@ -1445,8 +1490,12 @@ class Pauta:
         return bool(self.itens) and time.time() - self.salva_em < dias * 86400
 
     def definir(self, texto: str) -> int:
+        """Troca a pauta. Texto sem nenhum processo não apaga a pauta que já estava salva."""
+        novos = extrair_pauta(texto)
+        if not novos:
+            return 0
         with self.lock:
-            self.itens = extrair_pauta(texto)
+            self.itens = novos
             self.salva_em = time.time()
             self.cauda = ""
             self._salvar()
@@ -1463,14 +1512,15 @@ class Pauta:
             for it in self.itens:
                 it["mencoes"] = []
             self.cauda = ""
-            if self.itens:
+            if self.itens and self.guardar_mencoes:
                 self._salvar()
 
     def _salvar(self) -> None:
         if self.arquivo:
             try:
                 os.makedirs(os.path.dirname(os.path.abspath(self.arquivo)), exist_ok=True)
-                salvar_json(self.arquivo, {"itens": self.itens, "salva_em": self.salva_em})
+                itens = self.itens if self.guardar_mencoes else [{**it, "mencoes": []} for it in self.itens]
+                salvar_json(self.arquivo, {"itens": itens, "salva_em": self.salva_em})
                 self._mtime = os.path.getmtime(self.arquivo)
             except OSError as e:
                 avisar(f"   (não consegui salvar a pauta em {self.arquivo}: {e})")
@@ -1490,8 +1540,11 @@ class Pauta:
             for t, tx in pars:
                 if tx.startswith("["):
                     continue
+                if self.cauda and t - self.cauda_t > 240:
+                    self.cauda = ""   # muito tempo depois (queda, pausa): não junta com a fala nova
                 junto = (self.cauda + " " + tx) if self.cauda else tx
-                fronteira = len(extenso_para_digitos(sem_acento(self.cauda))) if self.cauda else 0
+                fronteira = (len(juntar_milhares(extenso_para_digitos(sem_acento(self.cauda))))
+                             if self.cauda else 0)
                 norm = juntar_milhares(extenso_para_digitos(sem_acento(junto)))
                 pontos: dict[int, tuple[int, str]] = {}     # id(item) -> (pontos, tipo)
                 encontrados = []                            # (item, pontos, tipo, início, fim)
@@ -1554,7 +1607,8 @@ class Pauta:
                                    "relator": it.get("relator", ""),
                                    "municipio": it.get("municipio", "")})
                 self.cauda = tx[-70:]
-            if avisos:
+                self.cauda_t = t
+            if avisos and self.guardar_mencoes:
                 self._salvar()
         avisos.sort(key=lambda a: -_ORDEM_FORCA[a["forca"]])
         return avisos
@@ -1679,7 +1733,7 @@ def resumo_pauta_txt(pauta) -> list[str]:
     return linhas
 
 
-def preparar_pauta(a, nova: bool) -> Pauta | None:
+def preparar_pauta(a, nova: bool, ao_vivo: bool = True) -> Pauta | None:
     """Carrega a pauta para esta transcrição. --pauta: auto (a salva, se recente),
     nao, ou um arquivo (.docx/.pdf/.txt) que vira a pauta salva."""
     opcao = str(getattr(a, "pauta", "auto") or "auto").strip()
@@ -1687,6 +1741,7 @@ def preparar_pauta(a, nova: bool) -> Pauta | None:
     if chave in ("nao", "0", "no", "off", "desligar"):
         return None
     pauta = Pauta(arquivo_pauta(a.dados))
+    pauta.guardar_mencoes = ao_vivo
     if chave not in ("auto", "sim", "1", "s", "yes", "on"):
         caminho = os.path.abspath(os.path.expanduser(opcao))
         try:
@@ -1978,6 +2033,10 @@ function irPara(t){
   d.classList.remove("foco"); void d.offsetWidth; d.classList.add("foco");
 }
 function marcaCitados(){
+  document.querySelectorAll(".par.citado").forEach(d => d.classList.remove("citado"));
+  if(alertaAtual && !(pauta && pauta.itens.some(it => it.rotulo === alertaAtual.rotulo))){
+    $("#alerta").style.display = "none"; alertaAtual = null; ajustaCab();   // pauta trocada/apagada
+  }
   if(!pauta) return;
   for(const it of pauta.itens) for(const m of it.mencoes || []){
     if(m.forca === "talvez") continue;
@@ -2001,7 +2060,7 @@ function mostraSituacao(s){
   }
   if(s.fim) partes.push("TXT salvo (⋯ &gt; Baixar o TXT)");
   sit.innerHTML = partes.join(" · ") || "Esperando o primeiro trecho…";
-  if(s.aviso){const a = el("div", "", s.aviso); a.style.color = "var(--atencao)"; sit.append(a)}
+  for(const t of [s.aviso_conexao, s.aviso]) if(t){const a = el("div", "", t); a.style.color = "var(--atencao)"; sit.append(a)}
   ajustaCab();
 }
 function configuraVideo(){
@@ -2683,7 +2742,7 @@ def executar(a, fonte_fabrica, *, estado: Estado, sessao: str, titulo: str, sufi
     if bytes_validos is None:
         estado.atualizar(txt_bytes=escritor.tamanho())
     avisar(f">> Salvando em: {txt}")
-    pauta = preparar_pauta(a, nova=bytes_validos is None)
+    pauta = preparar_pauta(a, nova=bytes_validos is None or not ao_vivo, ao_vivo=ao_vivo)
     painel = (abrir_painel(a, titulo, link, video, ao_vivo, txt, bytes_validos, pauta)
               if quer_painel(a, ao_vivo) else None)
     if captura is not None:
@@ -2711,7 +2770,7 @@ def executar(a, fonte_fabrica, *, estado: Estado, sessao: str, titulo: str, sufi
         if msg and not completo and "Broken pipe" not in msg:
             avisar(f"(ffmpeg: {msg[-300:]})")
         pos = float(estado.get("processado", pos))
-        if pauta is not None and pauta.itens:
+        if pauta is not None and pauta.itens and (ao_vivo or any(it["mencoes"] for it in pauta.itens)):
             try:
                 escritor.linhas(resumo_pauta_txt(pauta))
             except Exception:
@@ -2739,7 +2798,12 @@ def executar(a, fonte_fabrica, *, estado: Estado, sessao: str, titulo: str, sufi
 # ----------------------------------------------------------------------------
 
 def cmd_info(a) -> int:
-    i = youtube_de(a).info(a.url)
+    yt = youtube_de(a)
+    if getattr(a, "rapido", False):     # 'Compartilhar > Termux': só para sugerir a opção
+        yt.horas_atualizar = float("inf")
+        i = yt.info(a.url, rodadas=1, prazo=45)
+    else:
+        i = yt.info(a.url)
     for k, v in i.items():
         print(f"{k.upper()}={shlex.quote(str(v if v is not None else ''))}")
     return 0
@@ -2839,9 +2903,9 @@ def cmd_gravada(a) -> int:
 
 def cmd_aovivo(a) -> int:
     yt = youtube_de(a)
-    yt.horas_atualizar = 72.0   # não atrasa o começo da live; se o YouTube barrar tudo, a captura atualiza
-    try:
-        info = yt.info(a.url, rodadas=1)
+    yt.horas_atualizar = float("inf")   # não atrasa o começo da live; se o YouTube barrar tudo,
+    try:                                # a captura atualiza o yt-dlp sozinha
+        info = yt.info(a.url, rodadas=1, prazo=60)
     except RuntimeError as e:
         if yt.ultimo_tipo == "definitivo":
             erro(str(e))
@@ -2849,6 +2913,7 @@ def cmd_aovivo(a) -> int:
         # barrado (robô, idade, login) ou internet oscilando: começa assim mesmo; a captura
         # continua tentando sozinha, trocando de jeito, até o YouTube liberar o áudio
         info = info_basica_youtube(a.url)
+        info["provisorio"] = True
         avisar(">> O YouTube não quis mostrar os dados da live agora. Vou começar assim mesmo")
         avisar("   e insistir sozinho, de vários jeitos, até conectar (não precisa fazer nada).")
         if "idade" in str(e) and not yt.cookies:
@@ -2866,6 +2931,9 @@ def cmd_aovivo(a) -> int:
     if estado.get("concluido") and not a.refazer:
         avisar(">> Esta live já foi transcrita ao vivo. Para a versão fiel: tce fiel")
         return 0
+    if info.get("provisorio") and estado.get("titulo"):   # retomada: mantém o título de verdade
+        for k in ("titulo", "canal", "data"):
+            info[k] = estado.get(k) or info[k]
     if estado.get("processado") and os.path.exists(pcm):
         with open(eventos, "a", encoding="utf-8") as f:   # retomada depois de uma queda
             f.write(json.dumps({"t": os.path.getsize(pcm) / BPS,
@@ -3089,10 +3157,20 @@ def cmd_youtube_teste(a) -> int:
            f"{'configurada' if yt.cookies else 'não configurada'}")
     avisar(f"Vídeo de teste: {a.url}")
     funcionou = []
-    for i, (_, nome, _) in enumerate(yt.ordem):
+    so = getattr(a, "jeito", None)
+    if so and so not in [e[0] for e in yt.ordem]:
+        avisar(f">> O jeito '{so}' não está disponível" + (" (conta não configurada)" if so == "cookies" else ""))
+        return 1
+    for i, (chave, nome, _) in enumerate(yt.ordem):
+        if so and chave != so:
+            continue
         t0 = time.time()
         j, err = yt._json(a.url, i)
         ok = bool(j and (j.get("formats") or j.get("live_status") == "is_upcoming"))
+        if ok and chave == "cookies" and "no longer valid" in (err or "").lower():
+            avisar(f"  FALHOU {nome}: os cookies expiraram (o YouTube trocou). Exporte de novo, numa aba "
+                   "privativa que você fecha logo depois, e rode: tce cookies")
+            continue
         if ok:
             avisar(f"  OK     {nome} ({time.time() - t0:.0f} s, {len(j.get('formats') or [])} formatos)")
             funcionou.append(i)
@@ -3102,8 +3180,9 @@ def cmd_youtube_teste(a) -> int:
             avisar(f"  FALHOU {nome} ({time.time() - t0:.0f} s): {explicar_erro_ytdlp(err)[:160]}")
     if funcionou:
         yt.i = funcionou[0]
-        yt.lembrar()
-        avisar(f">> YouTube OK. Vou usar primeiro: {yt.nome}.")
+        if not so:
+            yt.lembrar()
+        avisar(">> YouTube OK" + (" com a sua conta." if so == "cookies" else f". Vou usar primeiro: {yt.nome}."))
         return 0
     avisar(">> Nenhum jeito funcionou nesta conexão agora.")
     avisar("   1) Troque de rede (Wi-Fi <-> dados móveis) e rode de novo: tce diagnostico")
@@ -3713,11 +3792,13 @@ def principal(argv=None) -> int:
 
     p = sub.add_parser("info", help="mostra título e situação de um link")
     p.add_argument("url")
+    p.add_argument("--rapido", action="store_true", help="no máximo ~1 min e sem atualizar o yt-dlp")
     opcoes_youtube(p)
 
     p = sub.add_parser("youtube-teste", help="testa cada jeito de acessar o YouTube")
     p.add_argument("url", nargs="?", default="https://www.youtube.com/watch?v=jNQXAC9IVRw")
     p.add_argument("--rapido", action="store_true", help="para no primeiro que funcionar")
+    p.add_argument("--jeito", default=None, help="testa só este jeito (ex.: cookies)")
     opcoes_youtube(p)
 
     p = sub.add_parser("cookies", help="instala o cookies.txt da sua conta do YouTube")

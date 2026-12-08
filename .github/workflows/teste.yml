@@ -28,7 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: shellcheck
-        run: shellcheck -S warning instalar.sh tce/tce testes/rodar.sh testes/termux-ci.sh testes/rapidos.sh
+        run: shellcheck -S warning instalar.sh tce/tce testes/rodar.sh testes/termux-ci.sh testes/rapidos.sh testes/fumaca-termux.sh
       - name: Python compila
         run: python3 -m py_compile tce/motor.py tce/tce_windows.py testes/yt-dlp-falso testes/whisper-falso testes/unidade.py
       - name: Testes rápidos (pauta, erros do YouTube, painel, JavaScript do painel)

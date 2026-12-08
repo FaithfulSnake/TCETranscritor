@@ -190,6 +190,8 @@ instalar_ytdlp() {
   command -v deno >/dev/null 2>&1 || command -v node >/dev/null 2>&1 \
     || aviso "sem deno/node: o YouTube pode recusar alguns downloads"
   ok "yt-dlp $( (yt-dlp --version || "$TCE_DADOS/venv/bin/yt-dlp" --version) 2>/dev/null | head -1)"
+  # acabou de instalar: a primeira live não precisa parar para atualizar
+  mkdir -p "$TCE_DADOS" && date +%s > "$TCE_DADOS/ytdlp_atualizado"
 }
 
 instalar_scripts() {

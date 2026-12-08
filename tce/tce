@@ -447,13 +447,18 @@ cmd_atualizar() {
   fi
   echo "scripts: $(git -C "$TCE_APP" log -1 --format='%cd' --date=format:'%d/%m/%Y %H:%M' 2>/dev/null)"
   # versão mais nova do yt-dlp (o YouTube muda toda semana e o yt-dlp acompanha)
+  # nightly só do yt-dlp (o ".dev0" libera versão de teste só para ele)
+  local pacote="yt-dlp[default]>=2026.12.6.dev0" ok=1
   if command -v uv >/dev/null 2>&1 && [ -x "$TCE_DADOS/venv/bin/python" ]; then
-    uv pip install --quiet --python "$PY" -U --prerelease allow "yt-dlp[default]" \
-      || falha "Não consegui atualizar o yt-dlp."
+    uv pip install --quiet --python "$PY" -U --prerelease if-necessary-or-explicit "$pacote" || ok=0
   else
-    "$PY" -m pip install -U --pre --quiet "yt-dlp[default]" || falha "Não consegui atualizar o yt-dlp."
+    "$PY" -m pip install -U --quiet "$pacote" || ok=0
   fi
-  mkdir -p "$TCE_DADOS" && date +%s > "$TCE_DADOS/ytdlp_atualizado"
+  if [ "$ok" = 1 ]; then
+    mkdir -p "$TCE_DADOS" && date +%s > "$TCE_DADOS/ytdlp_atualizado"
+  else
+    falha "Não consegui atualizar o yt-dlp (sem internet?). Tente de novo daqui a pouco."
+  fi
   echo "yt-dlp $("${TCE_YTDLP:-yt-dlp}" --version 2>/dev/null)"
   negrito "Atualizado. (Se o YouTube mudar algo, rodar 'tce atualizar' costuma resolver.)"
 }
@@ -561,7 +566,7 @@ cmd_cookies() {
   case "${1:-}" in
     apagar|remover) motor cookies --apagar; return ;;
     ajuda|help|como|"") ;;
-    *) motor cookies "$@" && motor youtube-teste --rapido; return ;;
+    *) motor cookies "$@" && motor youtube-teste --jeito cookies; return ;;
   esac
   cat <<EOF
 CONTA DO YOUTUBE (cookies) - resolve de vez "confirme que não é um robô" e "confirme sua idade"
@@ -587,7 +592,7 @@ EOF
   local r
   read -r -p "Já exportou o cookies.txt? Instalar agora? [S/n] " r
   case "${r:-s}" in n|N) return 0 ;; esac
-  motor cookies && motor youtube-teste --rapido
+  motor cookies && motor youtube-teste --jeito cookies
 }
 
 cmd_reparar() {
@@ -603,7 +608,7 @@ cmd_link() {  # chamado pelo "Compartilhar > Termux"
   echo "$link"
   echo "Consultando o YouTube..."
   local info
-  if ! info="$(motor info "$link" 2>&1)"; then
+  if ! info="$(motor info --rapido "$link" 2>&1)"; then
     echo "(o YouTube não mostrou os dados do vídeo agora; dá para começar assim mesmo:"
     echo " o TCE insiste sozinho, de vários jeitos)"
   fi

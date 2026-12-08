@@ -13,6 +13,11 @@ mkdir -p "$T"
 export TCE_SEM_ATUALIZAR=1 TCE_ABRIR_PAINEL=0 TCE_NOTIFICAR=0 TCE_AVISO_PAUTA=0
 unset TCE_PAUTA TCE_COOKIES 2>/dev/null || true
 : > "$T/modelo-falso.bin"
+# cópias dos programas falsos apontando para este Python (no Termux não existe /usr/bin/env)
+PYCAMINHO="$(command -v "$PY")"
+for f in yt-dlp-falso whisper-falso; do
+  { echo "#!$PYCAMINHO"; tail -n +2 "$RAIZ/testes/$f"; } > "$T/$f" && chmod +x "$T/$f"
+done
 ffmpeg -nostdin -loglevel error -y -f lavfi -i "sine=frequency=300:duration=90" -c:a aac "$T/audio.m4a"
 URL="https://www.youtube.com/watch?v=falso123"
 falhas=0
@@ -21,7 +26,7 @@ checar() {  # checar "descrição" comando...
   if "$@"; then echo "  OK    $desc"; else echo "  FALHA $desc"; falhas=$((falhas + 1)); fi
 }
 comum() {  # comum PASTA PORTA
-  echo --whisper "$RAIZ/testes/whisper-falso" --modelo "$T/modelo-falso.bin" --ytdlp "$RAIZ/testes/yt-dlp-falso" \
+  echo --whisper "$T/whisper-falso" --modelo "$T/modelo-falso.bin" --ytdlp "$T/yt-dlp-falso" \
        --dados "$1/dados" --pasta-saida "$1/saida" --cookies "$T/sem-cookies.txt" --nao-abrir --porta-painel "$2"
 }
 segundos_pcm() { "$PY" -c 'import os,sys,glob; f=glob.glob(sys.argv[1]+"/dados/sessoes/*/audio16k.pcm"); print(int(os.path.getsize(f[0])/32000) if f else 0)' "$1"; }

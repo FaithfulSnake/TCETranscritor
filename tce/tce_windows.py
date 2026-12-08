@@ -438,7 +438,7 @@ def cmd_cookies(args):
         return motor_rodar(["cookies", "--apagar", "--destino", COOKIES])
     if args and args[0] not in ("ajuda", "help", "como"):
         rc = motor_rodar(["cookies", args[0].strip('"'), "--destino", COOKIES])
-        return rc or motor_rodar(["youtube-teste", "--rapido"])
+        return rc or motor_rodar(["youtube-teste", "--jeito", "cookies"])
     print("""CONTA DO YOUTUBE (cookies) - resolve de vez "confirme que não é um robô" e "confirme sua idade"
 
 Só precisa fazer uma vez (e de novo se um dia o erro voltar):
@@ -458,7 +458,7 @@ Para tirar: tce cookies apagar""")
     if r in ("n", "nao", "não"):
         return 0
     rc = motor_rodar(["cookies", "--destino", COOKIES])
-    return rc or motor_rodar(["youtube-teste", "--rapido"])
+    return rc or motor_rodar(["youtube-teste", "--jeito", "cookies"])
 
 
 def cmd_atualizar(args):
