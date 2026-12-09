@@ -183,6 +183,30 @@ pg8.adicionar([(0, "Abertura da sessão."), (60, "Primeiro processo da pauta."),
 pg8.atualizar(transcrito="00:02:05", pronto=True)
 paineis_video += [pe, pg8]
 
+# 6. vídeo gravado transcrevendo: a busca do início da fala e a prévia do trecho em andamento
+pg9 = m.Painel("Sessão gravada (transcrevendo)", "", "", "arquivo", "", 18918)
+urls["vprevia"] = pg9.iniciar()
+urls["sinal_previa"] = os.path.join(d, "previa_aberta")
+pg9.atualizar(etapa="procurando onde começa a fala… ouvindo 00:03:00")
+
+
+def alimentar_previa():
+    fim = time.time() + 200
+    while not os.path.exists(urls["sinal_previa"]) and time.time() < fim:
+        time.sleep(0.2)
+    pg9.adicionar([(0.0, "[sem fala até 00:04:00 (vinheta, música ou espera): o Taqui pulou este trecho. "
+                         "Para transcrever desde o começo: --do-inicio]")])
+    pg9.atualizar(etapa="transcrevendo de 00:04:00 a 00:04:30…", previa=[
+        {"h": "00:04:12", "t": 252.0, "tx": "Bom dia a todos, declaro aberta a sessão."},
+        {"h": "00:04:18", "t": 258.0, "tx": "Passamos ao primeiro processo da pauta."}])
+    time.sleep(4)
+    pg9.adicionar([(252.0, "Bom dia a todos, declaro aberta a sessão. Passamos ao primeiro processo da pauta.")])
+    pg9.atualizar(previa=[], etapa="", transcrito="00:04:30", pct=5, falta="~2 h")
+
+
+threading.Thread(target=alimentar_previa, daemon=True).start()
+paineis_video.append(pg9)
+
 r = subprocess.run([node, os.path.join(RAIZ, "testes", "navegador.js"), json.dumps(urls)],
                    capture_output=True, text=True, timeout=300,
                    env={**os.environ, "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"})

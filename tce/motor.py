@@ -248,6 +248,10 @@ def ponto_de_corte(pcm, ini_s: float, fim_s: float) -> int:
 # whisper.cpp
 # ----------------------------------------------------------------------------
 
+# o que o whisper-cli imprime a cada segmento: "[00:00:01.200 --> 00:00:04.000]  texto"
+_RX_SEGMENTO = re.compile(r"^\[(\d+):(\d\d):(\d\d(?:\.\d+)?) --> [^\]]*\]\s*(.*)$")
+
+
 class Whisper:
     """Chama o whisper-cli para um arquivo WAV e devolve [(início, fim, texto)]."""
 
@@ -274,7 +278,58 @@ class Whisper:
             cmd += ["--prompt", prompt]
         return cmd + self.extra
 
-    def transcrever(self, wav: str, prompt: str = "", duracao: float = 30.0):
+    def _rodar(self, cmd: list[str], limite: float, ao_segmento=None) -> tuple[int, bytes]:
+        """Roda o whisper-cli. Com `ao_segmento`, lê o que ele imprime enquanto decodifica
+        (cada segmento sai na hora, com o tempo) e avisa: é a prévia do vídeo gravado."""
+        if ao_segmento is None:
+            r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               timeout=limite, **SESSAO_PROPRIA)
+            return r.returncode, r.stderr or b""
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, **SESSAO_PROPRIA)
+        err: list[bytes] = []
+        leitor = threading.Thread(target=lambda: err.append(p.stderr.read()), daemon=True)
+        leitor.start()
+        estourou = threading.Event()
+
+        def matar():
+            estourou.set()
+            try:
+                p.kill()
+            except Exception:
+                pass
+        relogio = threading.Timer(limite, matar)
+        relogio.daemon = True
+        relogio.start()
+        try:
+            for linha in iter(p.stdout.readline, b""):
+                m = _RX_SEGMENTO.match(linha.decode("utf-8", "replace").strip())
+                if m:
+                    try:
+                        ao_segmento(int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]), m[4])
+                    except Exception:  # noqa: BLE001 - a prévia nunca atrapalha a transcrição
+                        pass
+            p.wait()
+        except BaseException:
+            matar()
+            p.wait()
+            raise
+        finally:
+            relogio.cancel()
+            try:
+                p.stdout.close()
+            except Exception:
+                pass
+        leitor.join(10)
+        try:
+            p.stderr.close()
+        except Exception:
+            pass
+        if estourou.is_set():
+            raise subprocess.TimeoutExpired(cmd, limite)
+        return p.returncode, b"".join(err)
+
+    def transcrever(self, wav: str, prompt: str = "", duracao: float = 30.0, ao_segmento=None):
         base = wav[:-4]
         js = base + ".json"
         tentativas = [True, True, False] if self.vad_modelo else [False, False]
@@ -287,21 +342,19 @@ class Whisper:
             limite = 600 + duracao * 40
             try:
                 # sessão própria: o Ctrl+C do terminal não derruba o whisper no meio do bloco
-                r = subprocess.run(self._comando(wav, base, prompt, vad),
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   timeout=limite, **SESSAO_PROPRIA)
+                codigo, stderr = self._rodar(self._comando(wav, base, prompt, vad), limite, ao_segmento)
             except subprocess.TimeoutExpired:
                 ultimo = f"o whisper passou de {int(limite)} s sem responder"
                 continue
-            if r.returncode == 0:
+            if codigo == 0:
                 return self._ler_json(js)
-            saida = (r.stderr or b"").decode("utf-8", "replace").strip()
-            ultimo = saida[-600:] or f"código de saída {r.returncode}"
-            if r.returncode in (-4, 132):
+            saida = (stderr or b"").decode("utf-8", "replace").strip()
+            ultimo = saida[-600:] or f"código de saída {codigo}"
+            if codigo in (-4, 132):
                 raise RuntimeError(
                     "o whisper.cpp usou instruções que este processador não tem "
                     "(Illegal instruction). Rode: tce reparar")
-            if r.returncode in (-9, 137):
+            if codigo in (-9, 137):
                 ultimo = ("o Android encerrou o whisper (provavelmente falta de memória). "
                           "Feche outros apps ou use um modelo menor.")
             time.sleep(2)
@@ -3792,6 +3845,7 @@ body.tempoLink .par>time{cursor:pointer;text-decoration:underline dotted;text-un
 #video .links{max-width:900px;margin:0 auto;display:flex;justify-content:flex-end;align-items:center;gap:8px;padding:2px 8px}
 #video .links a{color:#bcd;font-size:12px}
 main{max-width:900px;margin:0 auto;padding:12px 16px 120px}
+body.comPrevia main{padding-bottom:0}
 .par{display:flex;gap:10px;padding:9px 0;border-bottom:1px solid var(--linha);font-size:var(--tam);line-height:1.55}
 .par time{flex:none;font:12px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--suave);
 padding-top:calc(var(--tam)*.42);min-width:58px}
@@ -3819,6 +3873,14 @@ mark.pal{background:none;color:inherit;border-bottom:3px solid var(--marca);bord
 .filtro.pal{border-left-color:var(--alerta-borda)}
 .filtro .ult{font-size:12.5px;color:var(--suave);font-style:italic;margin-top:4px;line-height:1.35}
 #vazio{color:var(--suave);text-align:center;padding:48px 8px;font-size:16px;line-height:1.6}
+#previa{max-width:900px;margin:0 auto;padding:4px 16px 120px;color:var(--suave)}
+#etapa{font-size:13px;padding:8px 0 4px;display:flex;gap:8px;align-items:center}
+#etapa:not(:empty)::before{content:"";flex:none;width:10px;height:10px;border-radius:50%;
+  border:2px solid var(--suave);border-top-color:transparent;animation:gira 1s linear infinite}
+@keyframes gira{to{transform:rotate(360deg)}}
+.pv{display:flex;gap:10px;padding:5px 0;font-size:var(--tam);line-height:1.5;font-style:italic;opacity:.8}
+.pv time{flex:none;font:12px/1.9 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-style:normal}
+.pv p{margin:0;overflow-wrap:anywhere}
 #novos{position:fixed;left:50%;transform:translateX(-50%);bottom:78px;z-index:6;display:none;
 background:var(--marca);color:#fff;border:0;border-radius:999px;padding:10px 16px;font-size:15px;box-shadow:var(--sombra)}
 nav{position:fixed;left:0;right:0;bottom:0;z-index:5;background:var(--barra);backdrop-filter:blur(8px);
@@ -3904,6 +3966,7 @@ padding:8px 14px;border-radius:8px;font-size:14px;z-index:30}
 (cerca de 30 segundos depois do começo da fala).<br><br>Toque em <b>Filtros</b> para escolher palavras
 (um nome, um número, um assunto): aviso quando alguém falar.<span id="vazioPauta"><br>Em <b>Pauta</b>, cole os
 processos da sessão: aviso quando cada um for citado.</span></div></main>
+<section id="previa" hidden><div id="etapa"></div><div id="pvLinhas"></div></section>
 <button id="novos">↓ texto novo</button>
 <nav><div class="dentro">
   <input id="busca" type="search" placeholder="Buscar" autocomplete="off" aria-label="Buscar no texto">
@@ -4156,9 +4219,32 @@ function mostraSituacao(s){
   if(s.fim || s.pronto) partes.push("TXT salvo (⋯ &gt; Baixar o TXT)");
   if(s.pronto && !s.fim && rel && rel.itens.length) partes.push("<b>" + rel.itens.length + "</b> processos relatados (botão Filtros)");
   if(palavras){const n = palavras.lista.reduce((t, p) => t + p.exatas, 0); if(n) partes.push("palavras: <b>" + n + "</b> vez(es)")}
-  sit.innerHTML = partes.join(" · ") || "Esperando o primeiro trecho…";
+  sit.textContent = "";
+  if(partes.length) sit.innerHTML = partes.join(" · ");
+  else sit.textContent = (s.previa && s.previa.length) ? "Transcrevendo o primeiro trecho (o texto em cinza ainda pode mudar)…"
+    : (s.etapa && !s.fim && !s.pronto) ? s.etapa.replace(/…$/, "") + "…" : "Esperando o primeiro trecho…";
   for(const t of [s.aviso_conexao, s.aviso]) if(t){const a = el("div", "", t); a.style.color = "var(--atencao)"; sit.append(a)}
+  mostraPrevia(s);
   ajustaCab();
+}
+// vídeo gravado: o que está acontecendo agora e o texto que o whisper vai soltando
+// (cinza, em itálico) antes de o trecho inteiro terminar
+let previaChave = "";
+function mostraPrevia(s){
+  const linhas = (s.fim || s.pronto) ? [] : (s.previa || []), etapa = (s.fim || s.pronto) ? "" : (s.etapa || "");
+  const chave = etapa + "|" + linhas.length + "|" + (linhas.length ? linhas[linhas.length - 1].t : "");
+  if(chave === previaChave) return;
+  previaChave = chave;
+  const estavaNoFim = noFim();
+  $("#etapa").textContent = etapa;
+  const caixa = $("#pvLinhas"); caixa.textContent = "";
+  const f = document.createDocumentFragment();
+  for(const l of linhas){const d = el("div", "pv"); d.append(el("time", "", l.h), el("p", "", l.tx)); f.append(d)}
+  caixa.append(f);
+  $("#previa").hidden = !etapa && !linhas.length;
+  document.body.classList.toggle("comPrevia", !$("#previa").hidden);
+  vazio.hidden = !pars.length && (!!etapa || linhas.length > 0);
+  if(seguir && estavaNoFim && !termo && linhas.length) scrollTo({top: document.documentElement.scrollHeight});
 }
 // ---- vídeo ----
 // O canal do TCE-MA não deixa o player do YouTube tocar fora do site. Então: se o canal
@@ -5089,15 +5175,33 @@ def transcrever(fonte, whisper: Whisper, escritor: Escritor, estado: Estado, *,
                 notif: bool = False, titulo_notif: str = "Taqui",
                 mostrar_texto: bool = True, painel: Painel | None = None,
                 pauta: Pauta | None = None, notif_pauta: bool = False,
-                relatorias: Relatorias | None = None, palavras: Palavras | None = None) -> float:
-    """Lê o áudio em blocos, corta no silêncio, transcreve e grava. Devolve a posição final."""
+                relatorias: Relatorias | None = None, palavras: Palavras | None = None,
+                previa: bool = False) -> float:
+    """Lê o áudio em blocos, corta no silêncio, transcreve e grava. Devolve a posição final.
+
+    `previa` (vídeo gravado, arquivo): os primeiros blocos são curtos (30 s, 1 min, 2 min) para
+    o texto aparecer logo, e o que o whisper vai decodificando aparece na hora (terminal e
+    painel), antes de o bloco inteiro terminar."""
+    def cortes(b: float) -> tuple[float, float]:
+        if ao_vivo:
+            return max(5.0, b - 8.0), min(29.5, b + 3.0)
+        return b - min(30.0, 0.3 * b), b + min(30.0, 0.15 * b)
     if ao_vivo:
         bloco = min(bloco, 28.0)
-        ini_corte = max(5.0, bloco - 8.0)
-        fim_corte = min(29.5, bloco + 3.0)
-    else:
-        ini_corte = bloco - min(30.0, 0.3 * bloco)
-        fim_corte = bloco + min(30.0, 0.15 * bloco)
+    rampa = [r for r in (30.0, 60.0, 120.0) if r < bloco] if previa and not ao_vivo else []
+    ini_corte, fim_corte = cortes(rampa[0] if rampa else bloco)
+    n_bloco = 0
+    vistos: list[tuple[float, str]] = []     # prévia do bloco em andamento
+
+    def ao_segmento(t: float, tx: str) -> None:
+        tx = compactar_repeticoes(re.sub(r"\s+", " ", tx).strip())
+        if not tx or eh_alucinacao(tx):
+            return
+        vistos.append((pos + t, tx))
+        if mostrar_texto:
+            avisar(f"[{hms(pos + t)}] {tx}")
+        if painel is not None:
+            painel.atualizar(previa=[{"h": hms(a), "t": round(a, 2), "tx": b} for a, b in vistos[-40:]])
     buf = bytearray()
     pos = inicio                    # tempo (s) do primeiro byte de `buf`
     limpeza = Limpeza()
@@ -5108,6 +5212,7 @@ def transcrever(fonte, whisper: Whisper, escritor: Escritor, estado: Estado, *,
     wav = os.path.join(sessao, "bloco.wav")
 
     while True:
+        ini_corte, fim_corte = cortes(rampa[n_bloco] if n_bloco < len(rampa) else bloco)
         falta = int(fim_corte * TAXA) * 2 - len(buf)
         acabou = False
         if falta > 0:
@@ -5129,10 +5234,15 @@ def transcrever(fonte, whisper: Whisper, escritor: Escritor, estado: Estado, *,
 
         segs = []
         falhou = None
+        n_bloco += 1
+        vistos.clear()
         if dur_bloco >= 0.3:
             gravar_wav(wav, pcm)
+            if previa and painel is not None:
+                painel.atualizar(etapa=f"transcrevendo de {hms(pos)} a {hms(fim_bloco)}…", previa=[])
             try:
-                brutos = whisper.transcrever(wav, montar_prompt(prompt_base, contexto), dur_bloco)
+                brutos = whisper.transcrever(wav, montar_prompt(prompt_base, contexto), dur_bloco,
+                                             ao_segmento if previa else None)
             except RuntimeError as e:
                 # ao vivo, um bloco com erro não pode parar a captura: marca e segue
                 if not ao_vivo or "Illegal instruction" in str(e):
@@ -5194,8 +5304,11 @@ def transcrever(fonte, whisper: Whisper, escritor: Escritor, estado: Estado, *,
 
         if mostrar_texto:
             for t, tx in pars:
-                if not tx.startswith("[PAUTA"):
+                # com a prévia, o texto já apareceu enquanto o whisper trabalhava
+                if not tx.startswith("[PAUTA") and not (previa and vistos and not tx.startswith("[")):
                     avisar(f"[{hms(t)}] {tx}")
+        if previa and painel is not None:
+            painel.atualizar(previa=[], etapa="")
         if avisos_pauta:
             anunciar_pauta(avisos_pauta, (notif or notif_pauta) and ao_vivo,
                            painel.url if painel is not None else "")
@@ -5242,6 +5355,78 @@ def transcrever(fonte, whisper: Whisper, escritor: Escritor, estado: Estado, *,
     except OSError:
         pass
     return pos
+
+
+def modelo_rapido(a) -> str:
+    """O modelo pequeno (o da live), para ouvir amostras depressa; sem ele, o próprio modelo."""
+    pasta = os.path.dirname(os.path.abspath(a.modelo))
+    for nome in ("ggml-small-q8_0.bin", "ggml-base-q8_0.bin", "ggml-small.bin", "ggml-base.bin",
+                 "ggml-tiny-q8_0.bin"):
+        c = os.path.join(pasta, nome)
+        if os.path.isfile(c) and os.path.getsize(c) > 10_000_000:
+            return c
+    return a.modelo
+
+
+def palavras_faladas(segs) -> int:
+    """Quantas palavras de verdade (fora de [Música], (risos) etc.)."""
+    n = 0
+    for *_, tx in segs:
+        tx = re.sub(r"[\[(][^\])]*[\])]", " ", tx)
+        n += len(re.findall(r"[^\W\d_]{2,}", tx))
+    return n
+
+
+def procurar_inicio_fala(a, trecho, total: float | None, sessao: str, painel=None,
+                         passo: float = 60.0, amostra: float = 20.0, ate: float = 5400.0,
+                         minimo: int = 5) -> float:
+    """Vídeo gravado que começa com vinheta, música ou espera: ouve uma amostra curta por
+    minuto (modelo pequeno, decodificação rápida) até achar fala, e devolve de onde começar.
+    Nunca corta fala: começa um minuto antes da primeira amostra com fala; e, na dúvida
+    (erro, nada achado), começa do zero."""
+    if not total or total < 3 * passo:
+        return 0.0
+    w = Whisper(a.whisper, modelo_rapido(a), a.vad_modelo, a.threads, a.idioma, ["-bs", "1", "-nf"])
+    wav = os.path.join(sessao, "amostra.wav")
+    avisar(">> Procurando onde começa a fala (para pular vinheta, música ou espera do começo)...")
+    t, anterior = 0.0, 0.0
+    try:
+        while t < min(total - 5.0, ate):
+            if painel is not None:
+                painel.atualizar(etapa=f"procurando onde começa a fala… ouvindo {hms(t)}")
+            f = trecho(t, min(total, t + amostra))
+            try:
+                pcm = f.ler(int(amostra * TAXA) * 2)
+            finally:
+                f.fechar()
+            if len(pcm) < TAXA:
+                break
+            gravar_wav(wav, pcm)
+            n = palavras_faladas(Limpeza().filtrar(w.transcrever(wav, "", len(pcm) / BPS)))
+            if n >= minimo:
+                inicio = 0.0 if t <= passo else anterior
+                if inicio > 0:
+                    avisar(f"   fala a partir de ~{hms(t)}: começo em {hms(inicio)} "
+                           f"(pulei {hms(inicio)} sem fala)")
+                else:
+                    avisar("   tem fala logo no começo: transcrevo desde o início")
+                return inicio
+            avisar(f"   {hms(t)}: sem fala")
+            anterior, t = t, t + passo
+    except KeyboardInterrupt:
+        raise
+    except Exception as e:  # noqa: BLE001 - na dúvida, transcreve tudo
+        avisar(f"   (não consegui procurar o início da fala: {str(e)[-200:]}; começo do zero)")
+        return 0.0
+    finally:
+        try:
+            os.remove(wav)
+        except OSError:
+            pass
+        if painel is not None:
+            painel.atualizar(etapa="")
+    avisar("   (não achei fala nas amostras; transcrevo desde o começo)")
+    return 0.0
 
 
 def cabecalho(tipo: str, titulo: str, canal: str = "", link: str = "", data: str = "",
@@ -5370,7 +5555,7 @@ def abrir_painel(a, titulo: str, link: str, video: str, ao_vivo: bool, txt: str,
 
 def executar(a, fonte_fabrica, *, estado: Estado, sessao: str, titulo: str, sufixo: str,
              cab: list[str], total: float | None, ao_vivo=False, captura=None,
-             eventos=None, link: str = "", video: str = "") -> str:
+             eventos=None, link: str = "", video: str = "", trecho=None) -> str:
     feito = estado.get("txt")
     if (estado.get("concluido") and not getattr(a, "refazer", False)
             and feito and os.path.exists(feito)):
@@ -5405,24 +5590,37 @@ def executar(a, fonte_fabrica, *, estado: Estado, sessao: str, titulo: str, sufi
     if ao_vivo and pauta is not None and not pauta.itens:
         avisar(">> Sem pauta. Para ser avisado quando cada processo for citado, toque em Pauta no painel"
                + (" " if painel else "\n   ") + "(ou rode antes: tce pauta ARQUIVO).")
-    fonte = fonte_fabrica(inicio)
+    fonte = None
     t0 = time.time()
     completo = False
     pos = inicio
     try:
+        # gravado do zero: acha onde começa a fala e pula a vinheta/espera (trecho = amostras)
+        if (trecho is not None and not ao_vivo and bytes_validos is None and inicio == 0
+                and not getattr(a, "do_inicio", False)):
+            pular = procurar_inicio_fala(a, trecho, total, sessao, painel)
+            if pular > 0:
+                nota = (f"[sem fala até {hms(pular)} (vinheta, música ou espera): o Taqui pulou "
+                        "este trecho. Para transcrever desde o começo: --do-inicio]")
+                escritor.paragrafos([(0.0, nota)])
+                if painel is not None:
+                    painel.adicionar([(0.0, nota)])
+                inicio = pos = pular
+                estado.atualizar(processado=pular, txt_bytes=escritor.tamanho(), pulou_ate=pular)
+        fonte = fonte_fabrica(inicio)
         pos = transcrever(fonte, whisper, escritor, estado, sessao=sessao, inicio=inicio,
                           total=total, bloco=a.bloco, prompt_base=a.prompt, ao_vivo=ao_vivo,
                           captura=captura, eventos=eventos, notif=a.notificar,
                           titulo_notif=f"Taqui: {titulo[:40]}", painel=painel, pauta=pauta,
                           notif_pauta=getattr(a, "aviso_pauta", False), relatorias=relatorias,
-                          palavras=palavras)
+                          palavras=palavras, previa=not ao_vivo)
         completo = True
     except KeyboardInterrupt:
         avisar("\n>> Interrompido. O que já foi transcrito está salvo.")
     except RuntimeError as e:
         erro(str(e))
     finally:
-        msg = fonte.fechar()
+        msg = fonte.fechar() if fonte is not None else ""
         if msg and not completo and "Broken pipe" not in msg:
             avisar(f"(ffmpeg: {msg[-300:]})")
         pos = float(estado.get("processado", pos))
@@ -5533,8 +5731,14 @@ def cmd_arquivo(a) -> int:
             return FontePCM(entrada, inicio, fim_corte)
         return FonteFFmpeg(a.ffmpeg, entrada, inicio, fim_corte)
 
+    def trecho(ini, fim):
+        if entrada.endswith(".pcm"):
+            return FontePCM(entrada, ini, fim)
+        return FonteFFmpeg(a.ffmpeg, entrada, ini, fim)
+
     executar(a, fabrica, estado=estado, sessao=sessao, titulo=titulo,
-             sufixo=a.sufixo or "TRANSCRIÇÃO", cab=cab, total=total_arquivo)
+             sufixo=a.sufixo or "TRANSCRIÇÃO", cab=cab, total=total_arquivo,
+             trecho=trecho if not ini_corte else None)
     return 0
 
 
@@ -5576,7 +5780,8 @@ def cmd_gravada(a) -> int:
                     extras=[f"Duração: {hms(total)}"] if total else None)
     executar(a, lambda ini: FonteFFmpeg(a.ffmpeg, audio, ini), estado=estado, sessao=sessao,
              titulo=info["titulo"], sufixo=a.sufixo or "FIEL", cab=cab, total=total,
-             link=info["url"], video=id_youtube(info["url"]))
+             link=info["url"], video=id_youtube(info["url"]),
+             trecho=lambda ini, fim: FonteFFmpeg(a.ffmpeg, audio, ini, fim))
     if not a.manter_audio:
         try:
             os.remove(audio)
@@ -5700,7 +5905,8 @@ def cmd_fiel(a) -> int:
                     extras=[f"Duração gravada: {hms(total)}."],
                     nota_tempo="Os tempos [hh:mm:ss] contam a partir do início da gravação pelo celular.")
     txt = executar(a, lambda ini: FontePCM(pcm, ini), estado=estado, sessao=sessao,
-                   titulo=titulo, sufixo="FIEL", cab=cab, total=total)
+                   titulo=titulo, sufixo="FIEL", cab=cab, total=total,
+                   trecho=lambda ini, fim: FontePCM(pcm, ini, fim))
     if a.guardar_audio:
         destino = caminho_livre(os.path.splitext(txt)[0].replace(" - FIEL", "") + " - AUDIO.m4a")
         avisar(">> Guardando o áudio da sessão (m4a) junto do TXT...")
@@ -6481,6 +6687,8 @@ def opcoes_comuns(p: argparse.ArgumentParser) -> None:
     p.add_argument("--whisper-extra", default=os.environ.get("TCE_WHISPER_EXTRA", ""))
     p.add_argument("--bloco", type=float, default=None,
                    help="segundos por bloco (ao vivo ~25, arquivos ~300)")
+    p.add_argument("--do-inicio", action="store_true", default=os.environ.get("TCE_DO_INICIO") == "1",
+                   help="vídeo gravado: transcreve desde o começo, sem procurar onde começa a fala")
     p.add_argument("--pasta-saida", default=os.environ.get("TCE_SAIDA", pasta_saida_padrao()))
     p.add_argument("--dados", default=dados)
     p.add_argument("--sessao", default=None)

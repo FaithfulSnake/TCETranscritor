@@ -220,6 +220,16 @@ automática do que foi falado: confira no vídeo antes de citar.
 ### Sessão gravada (live que já terminou ou qualquer vídeo)
 Compartilhar > Termux > **2 (FIEL)** no celular, ou **3 (NUVEM)** para ficar pronto mais rápido.
 
+No celular (FIEL), vale para vídeo gravado, arquivo e `tce fiel`:
+- **Acha onde começa a fala:** antes de transcrever, o Taqui ouve uma amostra de 20 s por
+  minuto com o modelo pequeno e pula a vinheta, a música ou a espera do começo. Ele começa
+  1 minuto antes da primeira fala, para não cortar nada, e anota no TXT o trecho pulado
+  (`[sem fala até 00:04:00 ...]`). Na dúvida, transcreve desde o começo. Para não procurar:
+  `tce gravada LINK --do-inicio`.
+- **Texto desde o primeiro minuto:** os primeiros trechos são curtos (30 s, 1 min, 2 min) e o
+  que o Whisper vai entendendo aparece na hora no Termux e no painel (em cinza, "transcrevendo
+  de ... a ..."), sem esperar o trecho inteiro terminar.
+
 Para saber **em ~1 minuto** o que aconteceu (processos relatados, votos, o que bateu com a
 pauta e os filtros): Compartilhar > Termux > **5 (PROCESSOS)**. Usa a legenda automática do
 YouTube e abre o painel com tudo; o painel fica aberto até você apertar Enter no Termux.

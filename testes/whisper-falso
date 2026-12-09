@@ -3,7 +3,12 @@
 
 FALSO_FALAS     arquivo com uma fala por linha (usadas em ordem, uma por segmento)
 FALSO_CONTADOR  arquivo que guarda quantas falas já foram usadas
+FALSO_VAD=1     como o VAD: trecho de 6 s em silêncio não vira segmento
+FALSO_LOG       arquivo onde anota "nome-do-wav duração" de cada chamada
+Como o de verdade, imprime cada segmento na hora ("[00:00:00.000 --> 00:00:06.000]  texto").
+As amostras da busca do início da fala (amostra.wav) não gastam as falas de FALSO_FALAS.
 """
+from array import array
 import json
 import os
 import sys
@@ -15,7 +20,29 @@ a = sys.argv[1:]
 wav = a[a.index("-f") + 1]
 base = a[a.index("-of") + 1]
 with wave.open(wav) as w:
-    dur = w.getnframes() / w.getframerate()
+    taxa = w.getframerate()
+    dur = w.getnframes() / taxa
+    amostras = array("h")
+    amostras.frombytes(w.readframes(w.getnframes()))
+if sys.byteorder == "big":
+    amostras.byteswap()
+if os.environ.get("FALSO_LOG"):
+    with open(os.environ["FALSO_LOG"], "a") as f:
+        f.write(f"{os.path.basename(wav)} {dur:.1f}\n")
+amostra = os.path.basename(wav) == "amostra.wav"
+
+
+def tem_som(t0, t1):
+    if os.environ.get("FALSO_VAD") != "1":
+        return True
+    trecho = amostras[int(t0 * taxa):int(t1 * taxa):8]
+    return bool(trecho) and (sum(v * v for v in trecho) / len(trecho)) ** 0.5 > 300
+
+
+def ts(x):
+    return f"{int(x // 3600):02d}:{int(x % 3600 // 60):02d}:{x % 60:06.3f}"
+
+
 time.sleep(0.5)
 falas = []
 if os.environ.get("FALSO_FALAS"):
@@ -26,8 +53,13 @@ t = 0.0
 n = 0
 while t < dur - 1:
     fim = min(dur, t + 6)
+    if not tem_som(t, fim):
+        t = fim
+        continue
     n += 1
-    if falas:
+    if amostra:
+        texto = " Senhor presidente, bom dia a todos, vamos começar a sessão."
+    elif falas:
         try:
             k = int(open(cont).read())
         except Exception:
@@ -37,5 +69,7 @@ while t < dur - 1:
     else:
         texto = f" Senhor presidente, trecho {n} da sessão, processo número {1000 + n} de 2026."
     segs.append({"offsets": {"from": int(t * 1000), "to": int(fim * 1000)}, "text": texto})
+    print(f"[{ts(t)} --> {ts(fim)}] {texto}", flush=True)
+    time.sleep(0.01)
     t = fim
 json.dump({"transcription": segs}, open(base + ".json", "w"))

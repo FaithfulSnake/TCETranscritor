@@ -825,6 +825,143 @@ console.log(ruins.length ? "RUIM " + ruins.join("; ") : "OK");
     checar("painel sublinha as palavras no texto (sem acento, plural, número com ponto)",
            r.stdout.strip() == "OK", (r.stdout + r.stderr)[-400:])
 
+# ---------------------------------------------------------------------------
+print("== vídeo gravado: acha onde começa a fala e mostra o texto enquanto transcreve")
+ffmpeg = shutil.which("ffmpeg")
+if not ffmpeg:
+    print("  (sem ffmpeg: pulei)")
+else:
+    import types
+    g = tempfile.mkdtemp()
+    wf = os.path.join(g, "whisper-falso")
+    with open(os.path.join(RAIZ, "testes", "whisper-falso"), encoding="utf-8") as _f:
+        _cod = _f.read().split("\n", 1)[1]
+    with open(wf, "w", encoding="utf-8") as _f:
+        _f.write(f"#!{sys.executable}\n{_cod}")
+    os.chmod(wf, 0o755)
+    modelo = os.path.join(g, "ggml-large-v3-turbo-q5_0.bin")
+    open(modelo, "wb").write(b"0")
+
+    def gera(nome, partes):   # partes: [("silencio"|"fala", segundos)]
+        cmd, filtro = [ffmpeg, "-nostdin", "-loglevel", "error", "-y"], ""
+        for i, (tipo, seg) in enumerate(partes):
+            fonte = "anullsrc=r=16000:cl=mono" if tipo == "silencio" else "sine=frequency=300:sample_rate=16000"
+            cmd += ["-f", "lavfi", "-t", str(seg), "-i", fonte]
+            filtro += f"[{i}:a]"
+        saida = os.path.join(g, nome)
+        cmd += ["-filter_complex", f"{filtro}concat=n={len(partes)}:v=0:a=1", "-c:a", "aac", saida]
+        subprocess.run(cmd, check=True)
+        return saida
+    sessao_audio = gera("sessao.m4a", [("silencio", 300), ("fala", 120)])
+    fala_cedo = gera("cedo.m4a", [("fala", 240)])
+    a = types.SimpleNamespace(whisper=wf, modelo=modelo, vad_modelo="", threads=2, idioma="pt", ffmpeg=ffmpeg)
+    os.environ["FALSO_VAD"] = "1"
+    log = os.path.join(g, "chamadas.log")
+    os.environ["FALSO_LOG"] = log
+
+    def trecho_de(arq):
+        return lambda i, f: m.FonteFFmpeg(ffmpeg, arq, i, f)
+    t0 = time.time()
+    ini = m.procurar_inicio_fala(a, trecho_de(sessao_audio), 420.0, g)
+    checar("5 min de vinheta/silêncio: começa 1 min antes da primeira fala (00:04:00)", ini == 240.0, ini)
+    chamadas = open(log).read().split()
+    checar("ouviu só amostras curtas (6 de 20 s), não o vídeo inteiro",
+           chamadas.count("amostra.wav") == 6 and all(float(x) <= 20.5 for x in chamadas[1::2]), chamadas)
+    checar("e foi rápido", time.time() - t0 < 30, round(time.time() - t0, 1))
+    checar("fala logo no começo: não pula nada", m.procurar_inicio_fala(a, trecho_de(fala_cedo), 240.0, g) == 0.0)
+    checar("vídeo curto (menos de 3 min): nem procura", m.procurar_inicio_fala(a, trecho_de(fala_cedo), 150.0, g) == 0.0)
+    a_ruim = types.SimpleNamespace(**{**vars(a), "whisper": os.path.join(g, "nao-existe")})
+    checar("erro na busca: transcreve desde o começo (nunca perde fala)",
+           m.procurar_inicio_fala(a_ruim, trecho_de(sessao_audio), 420.0, g) == 0.0)
+    pequeno = os.path.join(g, "ggml-small-q8_0.bin")
+    with open(pequeno, "wb") as f:
+        f.truncate(11_000_000)
+    checar("as amostras usam o modelo pequeno (o da live), se ele estiver baixado", m.modelo_rapido(a) == pequeno)
+    os.remove(pequeno)
+    checar("sem o modelo pequeno, usa o próprio modelo", m.modelo_rapido(a) == modelo)
+
+    # prévia: o que o whisper imprime enquanto trabalha chega antes do fim
+    w = m.Whisper(wf, modelo, None, 2, "pt")
+    wav = os.path.join(g, "bloco.wav")
+    f = m.FonteFFmpeg(ffmpeg, fala_cedo, 0, 60)
+    m.gravar_wav(wav, f.ler(60 * m.TAXA * 2))
+    f.fechar()
+    vistos = []
+    segs = w.transcrever(wav, "", 60.0, lambda t, tx: vistos.append((t, tx)))
+    checar("prévia: cada trecho aparece na hora, com o tempo certo",
+           len(vistos) == len(segs) == 10 and [round(t) for t, _ in vistos] == [round(x[0]) for x in segs],
+           (vistos[:2], segs[:2]))
+    vistos = []
+    t0 = time.time()
+    try:
+        w._rodar([sys.executable, "-c", "import time; print('[00:00:02.500 --> 00:00:04.000]  oi', flush=True); "
+                  "time.sleep(30)"], 1.5, lambda t, tx: vistos.append((t, tx)))
+        estourou = False
+    except subprocess.TimeoutExpired:
+        estourou = True
+    checar("whisper travado: desiste no prazo (e o que saiu antes já apareceu)",
+           estourou and time.time() - t0 < 8 and vistos == [(2.5, "oi")], (estourou, vistos))
+
+    # o laço de transcrição: blocos curtos no começo e a prévia no painel antes do texto final
+    class Espiao:
+        url = ""
+
+        def __init__(self):
+            self.ordem = []
+
+        def atualizar(self, **kw):
+            if kw.get("previa"):
+                self.ordem.append("previa")
+            if kw.get("etapa"):
+                self.ordem.append("etapa")
+
+        def adicionar(self, pars):
+            self.ordem.append("texto")
+
+        def alertar(self, *x, **k):
+            pass
+    esp = Espiao()
+    open(log, "w").close()
+    txt = os.path.join(g, "laco.txt")
+    esc = m.Escritor(txt, ["CAB"], None)
+    m.transcrever(m.FonteFFmpeg(ffmpeg, fala_cedo, 0), w, esc, m.Estado(None), sessao=g, total=240.0,
+                  bloco=300.0, painel=esp, previa=True, mostrar_texto=False)
+    esc.fechar()
+    durs = [float(x) for x in open(log).read().split()[1::2]]
+    checar("primeiros blocos curtos (30 s, 1 min, 2 min) para o texto aparecer logo",
+           len(durs) >= 3 and 21 <= durs[0] <= 35 and 42 <= durs[1] <= 70 and 84 <= durs[2] <= 139, durs)
+    checar("no painel, a prévia chega antes do texto final de cada trecho",
+           "previa" in esp.ordem and esp.ordem.index("previa") < esp.ordem.index("texto")
+           and esp.ordem[0] == "etapa", esp.ordem[:6])
+    texto = open(txt, encoding="utf-8").read()
+    n_seg = texto.count("Senhor presidente")
+    checar("e o TXT sai completo (240 s em 6 s por trecho: uns 40 trechos, sem buraco)", 39 <= n_seg <= 43, n_seg)
+
+    # de ponta a ponta: tce arquivo com vinheta no começo
+    def roda(*extra):
+        dados = tempfile.mkdtemp()
+        r = subprocess.run([sys.executable, MOTOR, "arquivo", sessao_audio, "--whisper", wf, "--modelo", modelo,
+                            "--dados", dados, "--pasta-saida", os.path.join(dados, "saida"), "--painel", "nao",
+                            "--titulo", "Sessão com vinheta", *extra],
+                           capture_output=True, text=True, timeout=300,
+                           env={**os.environ, "TCE_NOTIFICAR": "0", "TCE_SEM_ATUALIZAR": "1"})
+        saida = glob.glob(os.path.join(dados, "saida", "*.txt"))
+        return r, (open(saida[0], encoding="utf-8").read() if saida else "")
+    import glob
+    r, texto = roda()
+    tempos = re.findall(r"^\[(\d\d:\d\d:\d\d)\] Senhor", texto, re.M)
+    checar("tce arquivo: anota no TXT o trecho pulado", "[sem fala até 00:04:00 (vinheta" in texto, texto[:600])
+    checar("e o texto começa onde a fala começa (~00:05:00)", tempos[:1] and "00:04:50" <= tempos[0] <= "00:05:00", tempos[:3])
+    checar("e o Termux mostra a busca e o texto enquanto transcreve",
+           "Procurando onde começa a fala" in r.stderr + r.stdout
+           and re.search(r"\[00:0[45]:\d\d\] Senhor", r.stderr + r.stdout) and r.returncode == 0,
+           (r.stdout + r.stderr)[-800:])
+    r, texto = roda("--do-inicio")
+    checar("--do-inicio: transcreve desde o começo, sem procurar",
+           r.returncode == 0 and "[sem fala" not in texto and "Procurando" not in r.stderr + r.stdout, texto[:400])
+    os.environ.pop("FALSO_VAD", None)
+    os.environ.pop("FALSO_LOG", None)
+
 # o JavaScript do painel não tem erro de sintaxe
 script = re.search(r"<script>(.*?)</script>", m.PAINEL_HTML, re.S)
 node = shutil.which("node")

@@ -170,6 +170,32 @@ async function testaVideoErros(b) {
   checar('tocar em 00:01:00 abre o YouTube em 60 s', /watch\?v=gravad00001&t=60s/.test(end), end);
   checar('sem erro de JavaScript', g.erros.length === 0, g.erros);
   await g.pg.context().close();
+  return testaPrevia(b);
+}
+
+async function testaPrevia(b) {
+  console.log('== vídeo gravado transcrevendo: o que está acontecendo e o texto saindo antes do trecho terminar');
+  const { pg, erros } = await abrir(b, urls.vprevia);
+  await pg.waitForSelector('#etapa:not(:empty)', { timeout: 15000 }).catch(() => {});
+  checar('mostra que está procurando onde começa a fala', /procurando onde começa a fala/.test(await pg.textContent('#etapa')),
+    await pg.textContent('#etapa'));
+  checar('e não a mensagem de "o texto aparece aqui"', !(await visivel(pg, '#vazio')));
+  require('fs').writeFileSync(urls.sinal_previa, '1');
+  await pg.waitForFunction(() => document.querySelectorAll('#pvLinhas .pv').length === 2, null, { timeout: 15000 }).catch(() => {});
+  checar('prévia: as falas aparecem enquanto o trecho é transcrito', await conta(pg, '#pvLinhas .pv') === 2);
+  checar('com o horário e o texto', /00:04:12/.test(await pg.textContent('#pvLinhas')) && /aberta a sessão/.test(await pg.textContent('#pvLinhas')));
+  checar('e o trecho pulado anotado no texto', /sem fala até 00:04:00/.test(await pg.textContent('#lista')));
+  checar('etapa: transcrevendo de ... a ...', /transcrevendo de 00:04:00 a 00:04:30/.test(await pg.textContent('#etapa')));
+  checar('e o alto da tela diz que está transcrevendo (não "esperando")', /Transcrevendo o primeiro trecho/.test(await pg.textContent('#situacao')),
+    await pg.textContent('#situacao'));
+  if (process.env.NAVEGADOR_TELAS) await pg.screenshot({ path: process.env.NAVEGADOR_TELAS + '/previa-andamento.png' }).catch(() => {});
+  await pg.waitForFunction(() => document.querySelector('#previa').hidden, null, { timeout: 15000 }).catch(() => {});
+  checar('quando o trecho termina, a prévia some e o texto final fica', await visivel(pg, '#previa') === false
+    && await conta(pg, '.par:not(.aviso)') === 1);
+  checar('selo mostra o andamento', /5%/.test(await pg.textContent('#selo')), await pg.textContent('#selo'));
+  if (process.env.NAVEGADOR_TELAS) await pg.screenshot({ path: process.env.NAVEGADOR_TELAS + '/previa.png' }).catch(() => {});
+  checar('sem erro de JavaScript', erros.length === 0, erros);
+  await pg.context().close();
 }
 
 (async () => {

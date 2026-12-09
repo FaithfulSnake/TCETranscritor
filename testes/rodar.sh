@@ -116,9 +116,40 @@ print("  OK    trecho travado em MAIÚSCULAS volta ao normal")
 EOF
 [ $? -eq 0 ] || falhas=$((falhas + 1))
 
+echo "== 8. vídeo gravado com 4 min de espera antes da fala: acha o começo e pula"
+ffmpeg -nostdin -loglevel error -y -f lavfi -t 240 -i anullsrc=r=16000:cl=mono -t 150 -i "$AMOSTRA" \
+  -filter_complex "[0:a][1:a]concat=n=2:v=0:a=1" -c:a libmp3lame -b:a 64k "$T/espera.mp3"
+"$PY" "$MOTOR" arquivo "$T/espera.mp3" --titulo "Teste espera" "${comum[@]}" 2>&1 | tee "$T/espera.log"
+e="$T/saida/Teste espera - TRANSCRIÇÃO.txt"
+checar "procurou onde começa a fala" grep -q "Procurando onde começa a fala" "$T/espera.log"
+checar "achou a fala depois da espera (~00:04:00)" grep -q "fala a partir de ~00:04:00" "$T/espera.log"
+checar "anotou no TXT o trecho pulado" grep -q "^\[00:00:00\] \[sem fala até 00:03:00" "$e"
+checar "reconheceu 'Catilina' depois da espera" grep -qi "catilina" "$e"
+checar "primeira fala depois de 00:04:00" bash -c "grep -m1 '^\[[0-9:]*\] [^[]' \"$e\" | grep -q '^\[00:0[4-5]:'"
+checar "rodapé de fim" grep -q "^Fim\." "$e"
+
+echo "== 9. prévia: o whisper de verdade solta o texto enquanto decodifica"
+"$PY" - "$MOTOR" "$WHISPER" "$MODELO" "$VAD" "$AMOSTRA" "$T" <<'EOF'
+import importlib.util, os, sys, time
+spec = importlib.util.spec_from_file_location("motor", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+wh, modelo, vad, amostra, pasta = sys.argv[2:7]
+wav = os.path.join(pasta, "previa.wav")
+f = m.FonteFFmpeg("ffmpeg", amostra, 0, 75); m.gravar_wav(wav, f.ler(75 * m.TAXA * 2)); f.fechar()
+w = m.Whisper(wh, modelo, vad, 4, "pt")
+vistos, t0 = [], time.time()
+segs = w.transcrever(wav, "", 75.0, lambda t, tx: vistos.append((time.time() - t0, t, tx)))
+total = time.time() - t0
+print(f"  {len(segs)} segmentos em {total:.1f} s; o primeiro apareceu em {vistos[0][0]:.1f} s" if vistos else "  nenhum")
+assert segs and len(vistos) == len(segs), (len(vistos), len(segs))
+assert all(abs(v[1] - s[0]) < 0.05 for v, s in zip(vistos, segs)), (vistos[:3], segs[:3])
+assert vistos[0][0] < 0.8 * total, (vistos[0][0], total)
+print("  OK    cada trecho chega na hora (antes de o bloco terminar), com o mesmo tempo do TXT")
+EOF
+[ $? -eq 0 ] || falhas=$((falhas + 1))
+
 echo
 echo "== Trechos dos resultados"
-for x in "$f" "$h" "$k" "$T/saida/nuvem.txt"; do echo "--- $(basename "$x")"; sed -n '1,16p' "$x"; echo "..."; done
+for x in "$f" "$h" "$k" "$T/saida/nuvem.txt" "$e"; do echo "--- $(basename "$x")"; sed -n '1,16p' "$x"; echo "..."; done
 echo
 if [ "$falhas" -gt 0 ]; then echo "FALHAS: $falhas"; exit 1; fi
 echo "TODOS OS TESTES PASSARAM"
