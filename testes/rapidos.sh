@@ -79,6 +79,20 @@ checar "conectou depois de trocar de jeito" grep -q "(conectado à live)" "$B/sa
 checar "texto transcrito" grep -q "^\[00:00:[0-9][0-9]\] Senhor presidente" "$h"
 checar "sem erro interno" sem_traceback "$B/saida.log"
 
+echo "== F. live ainda não começou: espera sem trocar de jeito e começa sozinho"
+F="$T/f"; mkdir -p "$F"
+# shellcheck disable=SC2046
+FALSO_AUDIO="$T/audio.m4a" FALSO_TRECHOS="20" FALSO_ESTADO="$F/falso" FALSO_ESPERA=2 \
+  timeout 400 "$PY" "$MOTOR" aovivo "$URL" $(comum "$F" 18806) --pauta nao > "$F/saida.log" 2>&1
+rc=$?
+cat "$F/saida.log"
+h="$(ls "$F"/saida/*"AO VIVO.txt" 2>/dev/null | head -1)"
+checar "terminou sem erro (rc=$rc)" test "$rc" -eq 0
+checar "avisou que a live ainda não começou" grep -q "a live ainda não começou" "$F/saida.log"
+checar "não ficou trocando de jeito à toa" bash -c "! grep -q 'tentando conectar' \"$F/saida.log\""
+checar "começou sozinho quando entrou no ar" grep -q "^\[00:00:[0-9][0-9]\] Senhor presidente" "$h"
+checar "sem erro interno" sem_traceback "$F/saida.log"
+
 echo "== C. bloqueio total por idade, sem conta: desiste com calma e explica (espera curta)"
 C="$T/c"; mkdir -p "$C"
 # shellcheck disable=SC2046

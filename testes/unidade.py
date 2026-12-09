@@ -150,6 +150,10 @@ casos_erro = [
 ]
 for texto, tipo in casos_erro:
     checar(f"{tipo:<10} <- {texto[18:70]}", m.tipo_erro_yt(texto) == tipo, m.tipo_erro_yt(texto))
+checar("live anunciada que ainda não começou: só esperar",
+       m.live_nao_comecou("ERROR: [youtube] x: This live event will begin in 5 minutes.") == "certo")
+checar("bloqueio de robô não é confundido com espera",
+       m.live_nao_comecou("ERROR: [youtube] x: Sign in to confirm you’re not a bot") == "")
 exp = m.explicar_erro_ytdlp("ERROR: The downloaded file is empty")
 checar("live recém-terminada explica e sugere 'tce fiel'", "fiel" in exp, exp)
 checar("idade explica e sugere 'tce cookies'",

@@ -16,7 +16,11 @@ Variáveis de ambiente:
   FALSO_PRINT_BARRADO  N: as N primeiras consultas da situação da live (--print) são
                   barradas (o yt-dlp responde "NA" e reclama de robô)
   FALSO_PRINT_ERRADO   N: as N primeiras consultas dizem "not_live" por engano
+  FALSO_ESPERA    N: as N primeiras conexões de áudio respondem "a live vai começar"
+Como o yt-dlp de verdade: com --wait-for-video, o bloqueio vira aviso e ele fica
+esperando para sempre (a captura não pode usar essa opção).
 """
+import time
 import json
 import os
 import shutil
@@ -59,6 +63,13 @@ if "-J" in args:
     print(json.dumps(info))
     sys.exit(0)
 
+def esperas_feitas():
+    try:
+        return int(open(estado + ".espera").read().strip() or 0)
+    except (OSError, ValueError):
+        return 0
+
+
 if "--print" in args:
     arq = estado + ".print"
     try:
@@ -72,12 +83,28 @@ if "--print" in args:
         print("NA")
     elif consultas < int(os.environ.get("FALSO_PRINT_ERRADO", "0") or 0):
         print("not_live")
+    elif esperas_feitas() < int(os.environ.get("FALSO_ESPERA", "0") or 0):
+        print("is_upcoming")
     else:
         print(status if conexoes < len(trechos) else "was_live")
     sys.exit(0)
 
+if bloqueado and "--wait-for-video" in args:
+    print(f"WARNING: [youtube] falso123: {motivo}", file=sys.stderr, flush=True)
+    print("[wait] Waiting for 00:00:30 - Press Ctrl+C to try now", file=sys.stderr, flush=True)
+    time.sleep(3600)
+    sys.exit(1)
+
 if bloqueado:
     print(f"ERROR: [youtube] falso123: {motivo}", file=sys.stderr)
+    sys.exit(1)
+
+if "-o" in args and args[args.index("-o") + 1] == "-" and \
+        esperas_feitas() < int(os.environ.get("FALSO_ESPERA", "0") or 0):
+    feitas = esperas_feitas()
+    with open(estado + ".espera", "w") as f:
+        f.write(str(feitas + 1))
+    print("ERROR: [youtube] falso123: This live event will begin in 5 minutes.", file=sys.stderr)
     sys.exit(1)
 
 if "--write-subs" in args:

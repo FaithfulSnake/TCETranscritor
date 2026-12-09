@@ -602,6 +602,18 @@ _ERROS_REDE = ("failed to resolve", "temporary failure in name resolution", "no 
                "nodename nor servname", "unable to connect")
 
 
+def live_nao_comecou(texto: str) -> str:
+    """'certo': a live foi anunciada e ainda não começou (só esperar); 'talvez': o canal
+    não está ao vivo agora (pode ser isso ou o YouTube escondendo a live); '': outro erro."""
+    t = (texto or "").lower()
+    if "will begin in" in t or "premieres in" in t or "begin in a few moments" in t \
+            or "live event will begin" in t:
+        return "certo"
+    if "not currently live" in t:
+        return "talvez"
+    return ""
+
+
 def tipo_erro_yt(texto: str) -> str:
     """Classifica o erro do yt-dlp: 'rede' (sem internet), 'definitivo' (vídeo privado,
     removido...) ou 'bloqueio' (robô, idade, 403, desafio do YouTube: vale tentar outro jeito)."""
@@ -1061,9 +1073,15 @@ class Captura(threading.Thread):
                         pass
 
     def _iniciar(self, log):
+        # Sem "--wait-for-video": com ele o yt-dlp transforma o "confirme que não é um robô"
+        # em simples aviso e fica esperando para sempre, sem nunca devolver o controle (a
+        # captura não conseguia trocar de jeito). A espera da live que ainda não começou é
+        # feita aqui fora (ver live_nao_comecou).
+        self.ultimo_dado = time.time()
+        self.tentando = True
         y = subprocess.Popen(
             [self.yt.ytdlp, "--no-playlist", "--no-part", "--quiet",
-             "--hls-use-mpegts", "--wait-for-video", "30", "--retries", "10",
+             "--hls-use-mpegts", "--retries", "10",
              "--fragment-retries", "10", *self.yt.args(), "-f", self.formato, "-o", "-", self.url],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log,
             **SESSAO_PROPRIA)
@@ -1090,7 +1108,18 @@ class Captura(threading.Thread):
             b = l.lower()
             if "sign in" in b or "confirm you" in b or "http error" in b or "try again later" in b:
                 return l
+        # a mensagem do yt-dlp (ERROR: ...), não a do ffmpeg que só reclama do cano vazio
+        for l in reversed(linhas[-12:]):
+            if l.startswith("ERROR:") or "[youtube]" in l:
+                return l
         return linhas[-1] if linhas else ""
+
+    def _mostrar_espera(self) -> None:
+        agora = time.time()
+        if agora - getattr(self, "_quando_espera", 0) > 300:
+            self._quando_espera = agora
+            avisar("   (a live ainda não começou; fico esperando e começo sozinho quando entrar no ar)")
+        self._aviso_painel("a live ainda não começou: começo sozinho quando entrar no ar")
 
     def _mostrar_erro_log(self, linha: str) -> None:
         """Diz (no máximo 1 vez por minuto, sem alarde) que ainda está tentando conectar."""
@@ -1108,10 +1137,13 @@ class Captura(threading.Thread):
                 self._aviso_painel("conectando ao YouTube… (tentando de vários jeitos, sozinho)")
 
     def _vigia(self) -> None:
-        """Se a live travar (sem áudio por 2 min), derruba a conexão para reconectar."""
+        """Se a live travar (sem áudio por 2 min), ou uma tentativa de conectar ficar 3 min
+        sem trazer nada, derruba a conexão para tentar de novo (ou de outro jeito)."""
         while self.ativa and not self.parar.is_set():
             time.sleep(10)
-            if self.recebendo and time.time() - self.ultimo_dado > 120:
+            parado = time.time() - self.ultimo_dado
+            if (self.recebendo and parado > 120) or (getattr(self, "tentando", False)
+                                                     and not self.recebendo and parado > 180):
                 self.recebendo = False
                 self.matar()
 
@@ -1133,6 +1165,7 @@ class Captura(threading.Thread):
                         self._log_ini = 0
                     ff = self._iniciar(log)
                     recebeu = 0
+                    esperando = ""
                     while True:
                         d = ff.stdout.read(BPS)
                         if not d:
@@ -1149,6 +1182,7 @@ class Captura(threading.Thread):
                         self.ultimo_dado = time.time()
                         self.recebendo = True
                     self.recebendo = False
+                    self.tentando = False
                     self.matar()
                     for p in self.procs:
                         try:
@@ -1163,12 +1197,18 @@ class Captura(threading.Thread):
                     else:
                         falhas += 1
                         linha = self._ultimo_erro_log()
-                        self._mostrar_erro_log(linha)
+                        esperando = live_nao_comecou(linha)
+                        if esperando:
+                            self._mostrar_espera()
+                        else:
+                            self._mostrar_erro_log(linha)
                         if self.yt.cookies_novos():
                             avisar("   (achei a sua conta do YouTube; tentando com ela)")
                             falhas = 0
                         # barrado pelo YouTube: tenta logo outro jeito (na rede ruim, insiste no mesmo;
                         # mas "sem rede" pela IPv4/IPv6 forçada é esse jeito que não serve aqui)
+                        elif esperando == "certo":
+                            pass          # a live foi anunciada e ainda não começou: só esperar
                         elif (tipo_erro_yt(linha) == "bloqueio" or self.yt.ordem[self.yt.i][0] in ("ipv4", "ipv6")) \
                                 and len(self.yt.ordem) > 1:
                             avisar(f"   (tentando conectar {self.yt.trocar()})")
@@ -1192,8 +1232,9 @@ class Captura(threading.Thread):
                                 estado = confirma
                                 break
                     if estado not in ("was_live", "post_live", "not_live"):
-                        if recebeu:
-                            sem_audio_desde = None
+                        aguardando = not recebeu and (estado == "is_upcoming" or esperando)
+                        if recebeu or aguardando:
+                            sem_audio_desde = None   # esperar a live começar não conta no limite
                         elif sem_audio_desde is None:
                             sem_audio_desde = time.time()
                         if sem_audio_desde and time.time() - sem_audio_desde > self.espera_maxima:
@@ -1207,7 +1248,7 @@ class Captura(threading.Thread):
                             break
                         if recebeu:
                             self._evento("a conexão com a live caiu e foi retomada; pode faltar um trecho aqui")
-                        self.parar.wait(5)
+                        self.parar.wait(30 if aguardando else 5)
                         continue
                     break   # was_live / post_live / not_live: a live terminou
         except Exception as e:  # pragma: no cover
