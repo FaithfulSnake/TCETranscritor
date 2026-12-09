@@ -2850,6 +2850,72 @@ def cmd_filtro(a) -> int:
     return 0
 
 
+def painel_pronto(a, titulo: str, link: str, txt: str, pars, pauta, rel) -> None:
+    """Abre o painel com uma transcrição inteira já pronta: o texto, os avisos da pauta e
+    dos filtros, e a lista de processos relatados. Fica aberto até Enter no Termux."""
+    if not quer_painel(a, False) or not pars:
+        return
+    try:
+        painel = abrir_painel(a, titulo, link, id_youtube(link), False, txt, None, pauta, rel)
+    except Exception as e:  # noqa: BLE001 - o painel nunca impede o resultado no TXT
+        avisar(f"   (não consegui abrir o painel: {e})")
+        return
+    if painel is None:
+        return
+    try:
+        avisos = pauta.analisar(pars) if pauta is not None and pauta.itens else []
+        painel.adicionar(com_marcas_pauta(pars, avisos) if avisos else pars)
+        painel.alertar(avisos)
+        if rel is not None:
+            with rel.lock:
+                eventos = [rel._evento(f, r, n, True) for f in rel.filtros.todos()
+                           for r, n in rel.achados(f) if n >= 2]
+            painel.alertar(eventos)
+        painel.atualizar(transcrito=hms(pars[-1][0]), pronto=True)
+        segurar_painel(painel)
+    finally:
+        painel.encerrar(0.5)
+
+
+def relatorias_de_txt(a, caminho: str, anexar: bool = False) -> None:
+    """TXT que chegou pronto (nuvem): lista os processos relatados e os filtros, põe a lista
+    no fim do TXT e abre o painel com tudo."""
+    try:
+        pars = paragrafos_txt(caminho)
+        if not pars:
+            return
+        pauta = preparar_pauta(a, nova=True, ao_vivo=False)
+        rel = preparar_relatorias(a)
+        if rel is not None:
+            rel.analisar(pars, (), pauta, silencioso=True)
+            linhas = linhas_relatorias(rel)
+            if linhas:
+                for linha in linhas[2:]:
+                    avisar(linha)
+                if anexar:
+                    with open(caminho, "a", encoding="utf-8") as f:
+                        f.write("\n".join(linhas) + "\n")
+        titulo, link = titulo_do_txt(caminho)
+        painel_pronto(a, titulo, link, caminho, pars, pauta, rel)
+    except Exception as e:  # noqa: BLE001 - o TXT já está salvo; isto é só um extra
+        avisar(f"   (não consegui montar a lista de processos: {e})")
+
+
+def titulo_do_txt(caminho: str) -> tuple[str, str]:
+    """(título, link) do cabeçalho de um TXT do TCE Transcritor."""
+    titulo, link = "", ""
+    try:
+        with open(caminho, encoding="utf-8", errors="replace") as f:
+            for _, linha in zip(range(20), f):
+                if linha.startswith("Título:") and not titulo:
+                    titulo = linha.split(":", 1)[1].strip()
+                elif linha.startswith("Link:") and not link:
+                    link = linha.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    return titulo or os.path.splitext(os.path.basename(caminho))[0], link
+
+
 def cmd_relatorias(a) -> int:
     """Lê um TXT já pronto (live, fiel, gravada) e lista os processos relatados e os filtros."""
     caminho = a.arquivo
@@ -2875,9 +2941,11 @@ def cmd_relatorias(a) -> int:
     linhas = linhas_relatorias(rel)
     if not linhas:
         avisar(">> Não identifiquei processos relatados nesse texto.")
-        return 0
     for linha in linhas[2:]:
         avisar(linha)
+    titulo, link = titulo_do_txt(caminho)
+    painel_pronto(a, titulo, link, caminho, pars, pauta if pauta is not None and pauta.itens else
+                  Pauta(arquivo_pauta(a.dados)), rel)
     return 0
 
 
@@ -3155,9 +3223,11 @@ function marcaCitados(){
   }
 }
 
+let modoSessao = "aovivo";
 function mostraSituacao(s){
   const selo = $("#selo"), sit = $("#situacao");
-  if(s.fim){selo.className = "selo ok"; selo.textContent = "concluído"}
+  modoSessao = s.modo || "aovivo";
+  if(s.fim || s.pronto){selo.className = "selo ok"; selo.textContent = "concluído"}
   else if(s.modo === "aovivo" && s.gravando){selo.className = "selo vivo"; selo.textContent = "ao vivo"}
   else if(s.modo === "aovivo"){selo.className = "selo"; selo.textContent = "terminando"}
   else {selo.className = "selo"; selo.textContent = (s.pct != null ? s.pct + "%" : "transcrevendo")}
@@ -3169,7 +3239,8 @@ function mostraSituacao(s){
     const n = pauta.itens.filter(it => (it.mencoes || []).some(m => m.forca !== "talvez")).length;
     partes.push("pauta: <b>" + n + "/" + pauta.itens.length + "</b> citados");
   }
-  if(s.fim) partes.push("TXT salvo (⋯ &gt; Baixar o TXT)");
+  if(s.fim || s.pronto) partes.push("TXT salvo (⋯ &gt; Baixar o TXT)");
+  if(s.pronto && !s.fim && rel && rel.itens.length) partes.push("<b>" + rel.itens.length + "</b> processos relatados (botão Filtros)");
   sit.innerHTML = partes.join(" · ") || "Esperando o primeiro trecho…";
   for(const t of [s.aviso_conexao, s.aviso]) if(t){const a = el("div", "", t); a.style.color = "var(--atencao)"; sit.append(a)}
   ajustaCab();
@@ -3286,7 +3357,7 @@ function mostraAlerta(a, chamar){
       : "Começou um processo do filtro: ") + "“" + a.filtro + "”";
     $("#alPauta").textContent = "Filtros";
   } else {
-    $("#alRotulo").textContent = a.forca === "forte" ? "Processo da pauta sendo relatado agora"
+    $("#alRotulo").textContent = a.forca === "forte" ? (modoSessao === "aovivo" ? "Processo da pauta sendo relatado agora" : "Processo da pauta relatado nesta sessão")
       : a.forca === "provavel" ? "Acho que este processo está sendo relatado" : "Talvez este processo (pista fraca)";
     $("#alPauta").textContent = "Pauta";
   }
@@ -3925,8 +3996,55 @@ def preparar_saida(a, estado: Estado, titulo: str, sufixo: str) -> tuple[str, in
 
 
 def quer_painel(a, ao_vivo: bool) -> bool:
-    opcao = str(getattr(a, "painel", "auto") or "auto").lower()
-    return opcao in ("1", "sim", "s", "yes") or (opcao == "auto" and ao_vivo)
+    """auto: abre o painel em tudo (ao vivo, gravada, arquivo, legenda, relatorias);
+    só não abre fora do ao vivo quando roda na nuvem do GitHub (não há ninguém olhando)."""
+    opcao = sem_acento(str(getattr(a, "painel", "auto") or "auto").lower())
+    if opcao in ("0", "nao", "n", "no", "off"):
+        return False
+    if opcao in ("1", "sim", "s", "yes", "on"):
+        return True
+    return ao_vivo or not os.environ.get("GITHUB_ACTIONS")
+
+
+def esperar_enter(segundos: float) -> None:
+    """Espera Enter (ou Ctrl+C) no terminal por até `segundos`. Sem terminal, não espera."""
+    try:
+        if not sys.stdin or not sys.stdin.isatty():
+            return
+    except (AttributeError, ValueError, OSError):
+        return
+    fim = time.time() + segundos
+    try:
+        if WINDOWS:
+            import msvcrt
+            while time.time() < fim:
+                if msvcrt.kbhit() and msvcrt.getwch() in "\r\n":   # type: ignore[attr-defined]
+                    return
+                time.sleep(0.2)
+        else:
+            import select
+            while time.time() < fim:
+                pronto, _, _ = select.select([sys.stdin], [], [], 1.0)
+                if pronto:
+                    sys.stdin.readline()
+                    return
+    except (KeyboardInterrupt, EOFError, OSError, ValueError):
+        return
+
+
+def segurar_painel(painel, segundos: float = 3 * 3600) -> None:
+    """Transcrição pronta: o painel fica aberto (dá para ver os processos, pôr filtros)
+    até a pessoa apertar Enter no Termux."""
+    if painel is None:
+        return
+    try:
+        if not sys.stdin or not sys.stdin.isatty():
+            return
+    except (AttributeError, ValueError, OSError):
+        return
+    avisar(f"\n>> O painel continua aberto no navegador: {painel.url}")
+    avisar("   (processos relatados e filtros: botão Filtros). Para fechar o painel: Enter.")
+    esperar_enter(segundos)
 
 
 def abrir_painel(a, titulo: str, link: str, video: str, ao_vivo: bool, txt: str,
@@ -4019,14 +4137,20 @@ def executar(a, fonte_fabrica, *, estado: Estado, sessao: str, titulo: str, sufi
             escritor.linhas(rodape(pos, 0, False))   # não conta em txt_bytes: some ao retomar
         escritor.fechar()
         avisar_galeria(txt)
+        segurar = painel is not None and completo and not ao_vivo
         if painel is not None:
-            painel.atualizar(aviso="" if completo else "transcrição interrompida; dá para continuar depois")
-            painel.encerrar(3.0 if completo else 1.0)
+            painel.atualizar(aviso="" if completo else "transcrição interrompida; dá para continuar depois",
+                             pronto=completo)
+            if not segurar:
+                painel.encerrar(3.0 if completo else 1.0)
     if not completo:
         notificar(a.notificar, "TCE Transcritor", f"Interrompido em {hms(pos)}", fixa=False)
         raise SystemExit(2)
     notificar(a.notificar, "TCE Transcritor: pronto", os.path.basename(txt), fixa=False)
     avisar(f"\n>> Pronto! TXT salvo em:\n   {txt}")
+    if segurar:
+        segurar_painel(painel)
+        painel.encerrar(1.0)
     return txt
 
 
@@ -4378,9 +4502,22 @@ def cmd_legenda(a) -> int:
     esc = Escritor(txt, cab, None)
     esc.paragrafos(pars)
     esc.linhas(["", LINHA, f"Fim. {len(pars)} parágrafos."])
+    pauta = preparar_pauta(a, nova=True, ao_vivo=False)
+    rel = preparar_relatorias(a)
+    if rel is not None:
+        try:
+            rel.analisar(pars, (), pauta, silencioso=True)
+            linhas = linhas_relatorias(rel)
+            if linhas:
+                esc.linhas(linhas)
+                for linha in linhas[2:]:
+                    avisar(linha)
+        except Exception as e:  # noqa: BLE001 - o TXT da legenda sai de qualquer jeito
+            avisar(f"   (erro no identificador de relatorias: {e})")
     esc.fechar()
     avisar_galeria(txt)
     avisar(f"\n>> Pronto! TXT salvo em:\n   {txt}")
+    painel_pronto(a, info["titulo"], info["url"], txt, pars, pauta, rel)
     return 0
 
 
@@ -4790,6 +4927,7 @@ def cmd_nuvem_baixar(a) -> int:
             return 1
         destino_pasta = os.path.expanduser(a.pasta_saida)
         os.makedirs(destino_pasta, exist_ok=True)
+        baixados = []
         for nome in nomes[:5]:
             conteudo = gh.req("GET", f"/repos/{a.repo}/contents/transcricoes/"
                                      f"{urllib.parse.quote(nome)}?ref={ramo}",
@@ -4800,6 +4938,9 @@ def cmd_nuvem_baixar(a) -> int:
                 f.write(conteudo)
             avisar_galeria(destino)
             avisar(f">> TXT salvo em:\n   {destino}")
+            baixados.append(destino)
+        if baixados:
+            relatorias_de_txt(a, baixados[0], anexar=True)
         return 0
     except RuntimeError as e:
         erro(str(e))
@@ -4945,6 +5086,7 @@ def cmd_nuvem(a) -> int:
         avisar_galeria(destino)
         notificar(a.notificar, "TCE Transcritor: pronto", nome_txt, fixa=False)
         avisar(f"\n>> Pronto! TXT salvo em:\n   {destino}")
+        relatorias_de_txt(a, destino, anexar=True)
         shutil.rmtree(pasta, ignore_errors=True)
         return 0
     except RuntimeError as e:
@@ -4981,6 +5123,16 @@ def opcoes_youtube(p: argparse.ArgumentParser, com_ytdlp: bool = True) -> None:
                    help="não atualiza o yt-dlp sozinho")
 
 
+def opcoes_painel(p: argparse.ArgumentParser) -> None:
+    """Para comandos que só leem um TXT pronto (relatorias, nuvem-baixar)."""
+    p.add_argument("--painel", default=os.environ.get("TCE_PAINEL", "auto"), help="abre o painel: auto, sim, nao")
+    p.add_argument("--porta-painel", type=int, default=int(os.environ.get("TCE_PORTA_PAINEL", "8765")))
+    p.add_argument("--nao-abrir", dest="abrir_painel", action="store_false",
+                   default=os.environ.get("TCE_ABRIR_PAINEL", "1") != "0")
+    p.add_argument("--pauta", default=os.environ.get("TCE_PAUTA", "auto"))
+    p.add_argument("--relatorias", default=os.environ.get("TCE_RELATORIAS", "auto"))
+
+
 def opcoes_comuns(p: argparse.ArgumentParser) -> None:
     dados = os.environ.get("TCE_DADOS", os.path.expanduser("~/.local/share/tce"))
     p.add_argument("--whisper", default=os.environ.get("TCE_WHISPER", "whisper-cli"))
@@ -5001,7 +5153,7 @@ def opcoes_comuns(p: argparse.ArgumentParser) -> None:
     p.add_argument("--ytdlp", default=os.environ.get("TCE_YTDLP", "yt-dlp"))
     opcoes_youtube(p, com_ytdlp=False)
     p.add_argument("--painel", default=os.environ.get("TCE_PAINEL", "auto"),
-                   help="página no navegador com o texto ao vivo: auto (só ao vivo), sim, nao")
+                   help="página no navegador com o texto e os avisos: auto (sempre), sim, nao")
     p.add_argument("--porta-painel", type=int, default=int(os.environ.get("TCE_PORTA_PAINEL", "8765")))
     p.add_argument("--nao-abrir", dest="abrir_painel", action="store_false",
                    default=os.environ.get("TCE_ABRIR_PAINEL", "1") != "0",
@@ -5065,6 +5217,7 @@ def principal(argv=None) -> int:
     p.add_argument("--com-pauta", action="store_true", help="usa também a pauta salva")
     p.add_argument("--pasta-saida", default=os.environ.get("TCE_SAIDA", pasta_saida_padrao()))
     p.add_argument("--dados", default=os.environ.get("TCE_DADOS", os.path.expanduser("~/.local/share/tce")))
+    opcoes_painel(p)
 
     p = sub.add_parser("aovivo", help="transcreve uma live em tempo real")
     p.add_argument("url")
@@ -5131,6 +5284,8 @@ def principal(argv=None) -> int:
     p.add_argument("--repo", default=os.environ.get("TCE_REPO", "FaithfulSnake/TCETranscritor"))
     p.add_argument("--token-arquivo", default=os.environ.get("TCE_TOKEN", "~/.config/tce/token"))
     p.add_argument("--pasta-saida", default=os.environ.get("TCE_SAIDA", pasta_saida_padrao()))
+    p.add_argument("--dados", default=os.environ.get("TCE_DADOS", os.path.expanduser("~/.local/share/tce")))
+    opcoes_painel(p)
 
     p = sub.add_parser("nuvem", help="transcreve no GitHub Actions (link, arquivo ou live gravada)")
     p.add_argument("entrada", help="link do YouTube, arquivo de áudio ou pasta de uma live gravada")

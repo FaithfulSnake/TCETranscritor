@@ -360,6 +360,45 @@ if real:
 else:
     print("  (sem as transcrições reais: pulei a sessão de verdade)")
 
+print("== painel em todos os modos (gravada, fiel, legenda, relatorias), não só ao vivo")
+import argparse  # noqa: E402
+_gh = os.environ.pop("GITHUB_ACTIONS", None)
+checar("PAINEL=auto abre no vídeo gravado", m.quer_painel(argparse.Namespace(painel="auto"), False))
+checar("PAINEL=auto abre ao vivo", m.quer_painel(argparse.Namespace(painel="auto"), True))
+checar("PAINEL=nao desliga", not m.quer_painel(argparse.Namespace(painel="não"), True))
+os.environ["GITHUB_ACTIONS"] = "true"
+checar("na nuvem do GitHub (ninguém olhando) só ao vivo", not m.quer_painel(argparse.Namespace(painel="auto"), False))
+if _gh is None:
+    os.environ.pop("GITHUB_ACTIONS", None)
+else:
+    os.environ["GITHUB_ACTIONS"] = _gh
+visto = {}
+
+
+def _olhar(painel, segundos=0):   # no lugar do "Enter para fechar": olha o que a página receberia
+    c = http.client.HTTPConnection("127.0.0.1", int(painel.url.rsplit(":", 1)[1].strip("/")), timeout=10)
+    c.request("GET", "/api?desde=0&rv=-1")
+    visto.update(json.loads(c.getresponse().read()))
+    c.close()
+
+
+_segurar, m.segurar_painel = m.segurar_painel, _olhar
+relg = m.Relatorias("")
+relg.filtros.adicionar("contas de governo desaprovadas", salvar=False)
+relg.analisar(SESSAO, (), None, silencioso=True)
+m.painel_pronto(argparse.Namespace(painel="sim", porta_painel=18780, abrir_painel=False, dados=d),
+                "Sessão gravada", "https://www.youtube.com/watch?v=falso123", os.path.join(d, "x.txt"),
+                SESSAO, None, relg)
+m.segurar_painel = _segurar
+checar("sessão pronta: o painel recebe o texto inteiro", len(visto.get("pars", [])) == len(SESSAO), len(visto.get("pars", [])))
+checar("sessão pronta: 'concluído' sem parar de atualizar (dá para pôr filtro)",
+       visto.get("situacao", {}).get("pronto") and not visto.get("situacao", {}).get("fim"), visto.get("situacao"))
+checar("sessão pronta: lista dos processos relatados no painel",
+       len((visto.get("relatorias") or {}).get("itens", [])) == 7, visto.get("relatorias"))
+checar("sessão pronta: aviso do filtro no painel",
+       any(a.get("tipo") == "filtro" and a["rotulo"] == "2345/2025" for a in visto.get("alertas", [])),
+       visto.get("alertas"))
+
 # ---------------------------------------------------------------------------
 print("== painel no navegador")
 pp = m.Pauta(os.path.join(d, "painel.json"))

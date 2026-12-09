@@ -19,6 +19,10 @@ tela, usar o WhatsApp e ouvir outras coisas sem atrapalhar a transcrição.
 
 ## Instalação (uma vez, uns 30 minutos, use Wi-Fi)
 
+> Página com o passo a passo de cada aparelho (Android, Windows, Mac) e botão de copiar o
+> comando: baixe o [`instalar.html`](instalar.html) (no GitHub: abra o arquivo > botão
+> **Download raw file**) e abra no navegador.
+
 1. Instale o **Termux** pelo F-Droid: <https://f-droid.org/packages/com.termux/>
    (ou pelo GitHub: <https://github.com/termux/termux-app/releases>, arquivo
    `...arm64-v8a.apk`). **Não use a versão da Play Store.**
@@ -103,8 +107,9 @@ No app do YouTube, abra a live > **Compartilhar** > **Termux** > opção **1 (AO
   atualiza o yt-dlp se precisar e continua insistindo por até 30 minutos. Para resolver
   de vez, configure a sua conta uma vez: [Conta do YouTube](#conta-do-youtube-robô-e-idade).
 
-### Painel: o texto ao vivo no navegador
-Ao começar o AO VIVO, o navegador do celular abre sozinho em `http://127.0.0.1:8765`
+### Painel: o texto e os avisos no navegador
+Em **qualquer** transcrição (AO VIVO, FIEL, RÁPIDA, arquivo, PROCESSOS/legenda e
+`tce relatorias`), o navegador do celular abre sozinho em `http://127.0.0.1:8765`
 (se fechar, `tce painel` abre de novo). É uma página que roda **só no seu celular**:
 
 - o texto chegando a cada ~25 s, com o horário, a busca (**Buscar**) e o tamanho da letra;
@@ -165,6 +170,11 @@ automática do que foi falado: confira no vídeo antes de citar.
 
 ### Sessão gravada (live que já terminou ou qualquer vídeo)
 Compartilhar > Termux > **2 (FIEL)** no celular, ou **3 (NUVEM)** para ficar pronto mais rápido.
+
+Para saber **em ~1 minuto** o que aconteceu (processos relatados, votos, o que bateu com a
+pauta e os filtros): Compartilhar > Termux > **5 (PROCESSOS)**. Usa a legenda automática do
+YouTube e abre o painel com tudo; o painel fica aberto até você apertar Enter no Termux.
+(Se escolher AO VIVO num vídeo que já terminou, o TCE oferece essa opção.)
 
 O resultado fica em `Download/TCE-Transcricoes/<título> - FIEL.txt`, assim:
 

@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Instalar o TCE Transcritor</title>
+<style>
+:root{--fundo:#f6f7f9;--cartao:#fff;--texto:#14181f;--suave:#5b6472;--linha:#e3e6eb;--marca:#0b5cad;
+--marca-texto:#fff;--codigo:#0f172a;--codigo-texto:#e2e8f0;--ok:#11823b;--aviso:#fff7e0;--aviso-borda:#f5b400}
+@media (prefers-color-scheme: dark){:root{--fundo:#0f1217;--cartao:#171b22;--texto:#e7eaee;--suave:#9aa3af;
+--linha:#2a313c;--marca:#4f9cf0;--marca-texto:#0b1220;--codigo:#0a0d12;--codigo-texto:#d6deea;--ok:#3fbf6b;
+--aviso:#2a2410;--aviso-borda:#b8860b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--fundo);color:var(--texto);font:17px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:720px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:26px;line-height:1.2;margin:8px 0 4px}
+h2{font-size:20px;margin:28px 0 8px}
+p{margin:8px 0}
+.suave{color:var(--suave)}
+.abas{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:18px 0 6px}
+.aba{border:2px solid var(--linha);background:var(--cartao);color:var(--texto);border-radius:14px;padding:12px 6px;
+font:inherit;font-weight:600;cursor:pointer;text-align:center}
+.aba small{display:block;font-weight:400;color:var(--suave);font-size:13px;margin-top:2px}
+.aba[aria-selected="true"]{border-color:var(--marca);box-shadow:0 0 0 1px var(--marca) inset}
+.detectado{font-size:14px;color:var(--suave);min-height:21px}
+.painel{display:none;background:var(--cartao);border:1px solid var(--linha);border-radius:16px;padding:6px 18px 18px;margin-top:10px}
+.painel.ativo{display:block}
+ol.passos{padding-left:22px;margin:12px 0}
+ol.passos>li{margin:0 0 16px;padding-left:4px}
+.cmd{position:relative;margin:10px 0 4px}
+.cmd pre{margin:0;background:var(--codigo);color:var(--codigo-texto);border-radius:12px;padding:14px 14px 56px;
+font:14px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
+.copiar{position:absolute;right:10px;bottom:10px;border:0;border-radius:10px;background:var(--marca);color:var(--marca-texto);
+font:inherit;font-size:15px;font-weight:600;padding:8px 14px;cursor:pointer}
+.copiar.feito{background:var(--ok)}
+.aviso{background:var(--aviso);border-left:4px solid var(--aviso-borda);border-radius:10px;padding:10px 14px;margin:12px 0}
+a{color:var(--marca)}
+kbd{border:1px solid var(--linha);border-bottom-width:2px;border-radius:6px;padding:0 6px;font:14px ui-monospace,Menlo,Consolas,monospace;background:var(--fundo)}
+code{font:15px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--fundo);border:1px solid var(--linha);border-radius:6px;padding:1px 5px}
+table{width:100%;border-collapse:collapse;font-size:15px;margin:8px 0}
+td{border-top:1px solid var(--linha);padding:8px 6px;vertical-align:top}
+td:first-child{white-space:nowrap;padding-left:0}
+footer{margin-top:36px;font-size:14px;color:var(--suave)}
+@media (max-width:420px){.aba{padding:10px 4px;font-size:15px}.aba small{font-size:12px}}
+</style>
+</head>
+<body>
+<main>
+  <h1>Instalar o TCE Transcritor</h1>
+  <p class="suave">Transcrição das sessões do TCE-MA (ao vivo e gravadas), com aviso dos processos da pauta,
+    filtros e o voto de cada relator. Grátis. Escolha onde vai instalar:</p>
+
+  <div class="abas" role="tablist">
+    <button class="aba" role="tab" id="aba-android" aria-controls="android" aria-selected="false">Android<small>Termux</small></button>
+    <button class="aba" role="tab" id="aba-windows" aria-controls="windows" aria-selected="false">Windows<small>sem administrador</small></button>
+    <button class="aba" role="tab" id="aba-mac" aria-controls="mac" aria-selected="false">Mac<small>sem administrador</small></button>
+  </div>
+  <div class="detectado" id="detectado"></div>
+
+  <!-- ANDROID -->
+  <section class="painel" id="android" role="tabpanel" aria-labelledby="aba-android">
+    <h2>Android (celular)</h2>
+    <p class="suave">Uns 30 minutos, use Wi-Fi. Precisa de uns 3 GB livres.</p>
+    <ol class="passos">
+      <li>Instale o <b>Termux</b> pelo F-Droid:
+        <a href="https://f-droid.org/packages/com.termux/" target="_blank" rel="noopener">f-droid.org/packages/com.termux</a>
+        (ou pelo <a href="https://github.com/termux/termux-app/releases" target="_blank" rel="noopener">GitHub</a>,
+        arquivo <code>...arm64-v8a.apk</code>). <b>Não use a versão da Play Store.</b></li>
+      <li>Recomendado, também do F-Droid: <b>Termux:API</b>
+        (<a href="https://f-droid.org/packages/com.termux.api/" target="_blank" rel="noopener">link</a>):
+        notificação por cima do YouTube quando um processo da pauta ou de um filtro for relatado.
+        Opcional: <b>Termux:Widget</b>
+        (<a href="https://f-droid.org/packages/com.termux.widget/" target="_blank" rel="noopener">link</a>), atalho na tela inicial.</li>
+      <li>Abra o Termux, cole a linha abaixo e toque em Enter:
+        <div class="cmd"><pre id="cmd-android">curl -fsSL https://raw.githubusercontent.com/FaithfulSnake/TCETranscritor/HEAD/instalar.sh | bash</pre>
+          <button class="copiar" data-alvo="cmd-android">Copiar</button></div>
+        <span class="suave">No Termux, para colar: toque e segure na tela &gt; <b>Paste</b>.</span></li>
+      <li>Quando o Android pedir acesso aos arquivos, toque em <b>Permitir</b>.</li>
+      <li>Espere aparecer <b>Tudo pronto!</b></li>
+    </ol>
+    <div class="aviso">Antes de sessões longas: Configurações do Android &gt; Apps &gt; Termux &gt; Bateria &gt;
+      <b>Sem restrições</b>, e deixe o celular na tomada.</div>
+  </section>
+
+  <!-- WINDOWS -->
+  <section class="painel" id="windows" role="tabpanel" aria-labelledby="aba-windows">
+    <h2>Windows (sem administrador)</h2>
+    <p class="suave">Tudo fica na sua pasta de usuário; não pede senha de administrador. Baixa ~1 GB na primeira vez.</p>
+    <ol class="passos">
+      <li>Abra o <b>Prompt de Comando</b>: tecla <kbd>Windows</kbd>, digite <code>cmd</code>, <kbd>Enter</kbd>.</li>
+      <li>Cole a linha abaixo (botão direito do mouse cola) e tecle <kbd>Enter</kbd>:
+        <div class="cmd"><pre id="cmd-windows">powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=3072; irm https://raw.githubusercontent.com/FaithfulSnake/TCETranscritor/HEAD/instalar.ps1 | iex"</pre>
+          <button class="copiar" data-alvo="cmd-windows">Copiar</button></div></li>
+      <li>Espere aparecer <b>Tudo pronto!</b></li>
+      <li>Abra um <b>cmd novo</b> (ou o atalho <b>TCE Transcritor</b> na área de trabalho) e digite <code>tce</code>.
+        Os TXT ficam em <b>Downloads\TCE-Transcricoes</b>.</li>
+    </ol>
+  </section>
+
+  <!-- MAC -->
+  <section class="painel" id="mac" role="tabpanel" aria-labelledby="aba-mac">
+    <h2>Mac (sem administrador)</h2>
+    <p class="suave">Chip Apple (M1, M2, M3...) ou Intel. Sem senha de administrador, sem Xcode, sem Homebrew.
+      Baixa ~1 GB na primeira vez.</p>
+    <ol class="passos">
+      <li>Abra o <b>Terminal</b>: <kbd>Cmd</kbd>+<kbd>Espaço</kbd>, digite <code>Terminal</code>, <kbd>Enter</kbd>.</li>
+      <li>Cole a linha abaixo (<kbd>Cmd</kbd>+<kbd>V</kbd>) e tecle <kbd>Enter</kbd>:
+        <div class="cmd"><pre id="cmd-mac">curl -fsSL https://raw.githubusercontent.com/FaithfulSnake/TCETranscritor/HEAD/instalar.sh | bash</pre>
+          <button class="copiar" data-alvo="cmd-mac">Copiar</button></div></li>
+      <li>Espere aparecer <b>Tudo pronto!</b></li>
+      <li>Abra uma <b>janela nova</b> do Terminal (ou dê dois cliques em <b>TCE Transcritor</b> na Mesa) e digite
+        <code>tce</code>. Os TXT ficam em <b>Downloads/TCE-Transcricoes</b>.</li>
+    </ol>
+    <p class="suave">Se o Mac perguntar se o Terminal pode acessar Downloads ou a Mesa, clique em <b>OK</b>.</p>
+  </section>
+
+  <h2>Depois de instalar (em qualquer aparelho)</h2>
+  <table>
+    <tr><td><code>tce</code></td><td>menu com todas as opções</td></tr>
+    <tr><td><code>tce cookies</code></td><td><b>faça uma vez</b>: usa uma conta do YouTube (de preferência secundária, maior de idade) e evita o “não sou um robô” e o “confirme sua idade”</td></tr>
+    <tr><td><code>tce pauta</code></td><td>salva a pauta da sessão: aviso quando cada processo for relatado</td></tr>
+    <tr><td><code>tce filtro "..."</code></td><td>ex.: <code>tce filtro "contas de governo desaprovadas"</code>: aviso quando um processo relatado se encaixar</td></tr>
+    <tr><td><code>tce aovivo LINK</code></td><td>live em tempo real; o painel abre no navegador com o texto, os avisos e os votos</td></tr>
+    <tr><td><code>tce legenda LINK</code></td><td>sessão já gravada: processos relatados e votos em ~1 minuto, no painel</td></tr>
+    <tr><td><code>tce atualizar</code></td><td>atualiza tudo (rode antes de uma sessão importante)</td></tr>
+  </table>
+  <p class="suave">No celular também dá para usar sem digitar: no YouTube, <b>Compartilhar &gt; Termux</b> e escolha a opção.</p>
+
+  <footer>Código e instruções completas:
+    <a href="https://github.com/FaithfulSnake/TCETranscritor" target="_blank" rel="noopener">github.com/FaithfulSnake/TCETranscritor</a></footer>
+</main>
+<script>
+(function(){
+  var abas = document.querySelectorAll(".aba");
+  function escolhe(id, salvar){
+    abas.forEach(function(b){ b.setAttribute("aria-selected", b.getAttribute("aria-controls") === id ? "true" : "false"); });
+    document.querySelectorAll(".painel").forEach(function(p){ p.classList.toggle("ativo", p.id === id); });
+    if(salvar){ try{ localStorage.setItem("tce-instalar-aba", id); }catch(e){} }
+  }
+  abas.forEach(function(b){ b.addEventListener("click", function(){ escolhe(b.getAttribute("aria-controls"), true); }); });
+
+  // qual aparelho é este?
+  var ua = navigator.userAgent || "", plat = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+  var detectado = "", nome = "";
+  if(/Android/i.test(ua)){ detectado = "android"; nome = "um celular Android"; }
+  else if(/iPhone|iPad|iPod/i.test(ua) || (/Mac/i.test(plat) && navigator.maxTouchPoints > 1)){ detectado = ""; nome = "iPhone/iPad"; }
+  else if(/Win/i.test(plat) || /Windows/i.test(ua)){ detectado = "windows"; nome = "um computador Windows"; }
+  else if(/Mac/i.test(plat) || /Macintosh/i.test(ua)){ detectado = "mac"; nome = "um Mac"; }
+  var aviso = document.getElementById("detectado");
+  if(nome === "iPhone/iPad"){ aviso.textContent = "iPhone e iPad não rodam o TCE Transcritor. Use um celular Android, um Windows ou um Mac."; }
+  else if(detectado){ aviso.textContent = "Parece que você está em " + nome + ". Se não for este, toque em outra opção."; }
+  var salvo = ""; try{ salvo = localStorage.getItem("tce-instalar-aba") || ""; }catch(e){}
+  escolhe(salvo || detectado || "android", false);
+
+  // copiar o comando
+  function copiaAntigo(texto){
+    var t = document.createElement("textarea"); t.value = texto; t.setAttribute("readonly", "");
+    t.style.position = "fixed"; t.style.opacity = "0"; document.body.appendChild(t); t.select();
+    var ok = false; try{ ok = document.execCommand("copy"); }catch(e){} document.body.removeChild(t); return ok;
+  }
+  document.querySelectorAll(".copiar").forEach(function(b){
+    b.addEventListener("click", function(){
+      var texto = document.getElementById(b.dataset.alvo).textContent.trim();
+      function feito(ok){
+        b.textContent = ok ? "Copiado!" : "Selecione e copie";
+        b.classList.toggle("feito", ok);
+        if(!ok){ var r = document.createRange(); r.selectNodeContents(document.getElementById(b.dataset.alvo));
+          var s = getSelection(); s.removeAllRanges(); s.addRange(r); }
+        setTimeout(function(){ b.textContent = "Copiar"; b.classList.remove("feito"); }, 2500);
+      }
+      if(navigator.clipboard && window.isSecureContext){
+        navigator.clipboard.writeText(texto).then(function(){ feito(true); }, function(){ feito(copiaAntigo(texto)); });
+      } else { feito(copiaAntigo(texto)); }
+    });
+  });
+})();
+</script>
+</body>
+</html>

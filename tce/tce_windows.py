@@ -551,7 +551,7 @@ def cmd_menu(args):
               ("GRAVADA   - transcrição integral de um vídeo (fiel)", cmd_gravada),
               ("RÁPIDA    - transcrição integral com o modelo rápido", cmd_rapida),
               ("ARQUIVO   - vídeo/áudio que está no computador", cmd_arquivo),
-              ("LEGENDA   - legenda do YouTube em TXT (segundos)", cmd_legenda),
+              ("PROCESSOS - legenda do YouTube (~1 min) + processos e votos no painel", cmd_legenda),
               ("NUVEM     - transcrição integral no GitHub", cmd_nuvem),
               ("FIEL      - refazer a última live gravada", cmd_fiel),
               ("PAUTA     - processos da sessão (aviso quando cada um for citado)", cmd_pauta),

@@ -128,6 +128,21 @@ checar "pegou a conta sem parar a gravação" grep -q "achei a sua conta do YouT
 checar "texto transcrito" grep -q "^\[00:00:[0-9][0-9]\] Senhor presidente" "$h"
 checar "sem erro interno" sem_traceback "$E/saida.log"
 
+echo "== G. vídeo gravado: PROCESSOS (legenda do YouTube) com filtro e painel"
+G="$T/g"; mkdir -p "$G"
+"$PY" "$MOTOR" filtro "contas da câmara regulares com ressalvas" --dados "$G/dados" > /dev/null 2>&1
+# shellcheck disable=SC2046
+FALSO_ESTADO="$G/falso" FALSO_STATUS=was_live FALSO_FALAS_LEGENDA="$RAIZ/testes/falas.txt" \
+  timeout 120 "$PY" "$MOTOR" legenda "$URL" $(comum "$G" 18807) --painel sim > "$G/saida.log" 2>&1
+rc=$?
+cat "$G/saida.log"
+g="$(ls "$G"/saida/*LEGENDA*.txt 2>/dev/null | head -1)"
+checar "terminou sem erro (rc=$rc)" test "$rc" -eq 0
+checar "abriu o painel também no vídeo gravado" grep -q "Acompanhe no navegador" "$G/saida.log"
+checar "processos relatados e voto no TXT" grep -q "Proc. 2345/2025: Regular com ressalvas" "$g"
+checar "o filtro bateu com o processo" grep -q "2345/2025 \[[0-9:]*\] Regular com ressalvas" "$g"
+checar "sem erro interno" sem_traceback "$G/saida.log"
+
 echo "== D. vídeo gravado: download barrado troca de jeito"
 D="$T/d"; mkdir -p "$D"
 # shellcheck disable=SC2046

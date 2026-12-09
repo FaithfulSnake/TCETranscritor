@@ -108,7 +108,17 @@ if "-o" in args and args[args.index("-o") + 1] == "-" and \
     sys.exit(1)
 
 if "--write-subs" in args:
-    print("[info] falso123: There are no subtitles for the requested languages")
+    falas = os.environ.get("FALSO_FALAS_LEGENDA")
+    if not falas:
+        print("[info] falso123: There are no subtitles for the requested languages")
+        sys.exit(0)
+    # legenda automática (json3) com uma fala a cada 8 s, como a do YouTube
+    with open(falas, encoding="utf-8") as f:
+        linhas = [x.strip() for x in f if x.strip()]
+    eventos = [{"tStartMs": i * 8000, "segs": [{"utf8": linha}]} for i, linha in enumerate(linhas)]
+    destino = args[args.index("-o") + 1].replace("%(ext)s", "pt.json3")
+    with open(destino, "w", encoding="utf-8") as f:
+        json.dump({"events": eventos}, f, ensure_ascii=False)
     sys.exit(0)
 
 if "-o" in args and args[args.index("-o") + 1] == "-":

@@ -364,7 +364,7 @@ NOTIFICAR=auto
 # Notificação quando um processo da pauta é citado na live (Termux:API): auto | 1 | 0
 AVISO_PAUTA=auto
 
-# Painel no navegador com o texto ao vivo: auto (só ao vivo) | sim | nao
+# Painel no navegador (texto, avisos da pauta, filtros, processos): auto (sempre) | sim | nao
 PAINEL=auto
 # Abrir o navegador sozinho (1) ou só mostrar o endereço (0)
 ABRIR_PAINEL=1

@@ -24,7 +24,7 @@ FIEL_DEPOIS_DA_LIVE="perguntar"     # perguntar | celular | nuvem | nao
 GUARDAR_AUDIO=1
 NOTIFICAR=auto                      # notificação com o progresso: auto | 1 | 0
 AVISO_PAUTA=auto                    # notificação quando um processo da pauta é citado: auto | 1 | 0
-PAINEL=auto                         # auto (só ao vivo) | sim | nao: texto ao vivo no navegador
+PAINEL=auto                         # auto (sempre) | sim | nao: painel no navegador (texto, avisos, processos)
 ABRIR_PAINEL=1                      # 1: abre o navegador sozinho; 0: só mostra o endereço
 PROMPT=""
 REPO=""
@@ -182,9 +182,19 @@ cmd_aovivo() {
   local rc=$?
   if [ "$rc" -eq 3 ]; then
     echo
-    read -r -p "Fazer a transcrição integral (vídeo gravado) agora? [S/n] " r
-    case "${r:-s}" in n|N) return 0 ;; esac
-    cmd_gravada "$link"
+    negrito "Este vídeo já foi gravado (não está ao vivo). O que fazer?"
+    echo "  1) PROCESSOS - processos relatados e votos em ~1 min (legenda do YouTube), no painel"
+    echo "  2) FIEL      - transcrição integral no $APARELHO (demora; o painel mostra tudo chegando)"
+    echo "  3) NUVEM     - transcrição integral no GitHub (rápida, grátis)"
+    echo "  0) Nada"
+    local r=""
+    read -r -p "Escolha [1]: " r || true
+    case "${r:-1}" in
+      1) cmd_legenda "$link" ;;
+      2) cmd_gravada "$link" ;;
+      3) cmd_nuvem "$link" ;;
+      *) return 0 ;;
+    esac
     return
   fi
   local sessao=""
@@ -674,7 +684,7 @@ cmd_link() {  # chamado pelo "Compartilhar > Termux"
   echo "  2) FIEL      - transcrição integral no $APARELHO (modelo $MODELO_FIEL)"
   echo "  3) NUVEM     - transcrição integral no GitHub (rápida, grátis)"
   echo "  4) RÁPIDA    - transcrição integral no $APARELHO com o modelo $MODELO_AOVIVO"
-  echo "  5) LEGENDA   - legenda do próprio YouTube (segundos, sem pontuação)"
+  echo "  5) PROCESSOS - legenda do YouTube em ~1 min + processos relatados e votos no painel"
   echo "  0) Cancelar"
   read -r -p "Escolha [$rec]: " op
   case "${op:-$rec}" in
@@ -697,7 +707,7 @@ TCE Transcritor - transcrição de lives e vídeos (offline, grátis)
   tce aovivo LINK         live em tempo real (texto aparece na hora)
   tce gravada LINK        vídeo gravado: transcrição integral fiel (modelo $MODELO_FIEL)
   tce rapida LINK         vídeo gravado com o modelo rápido ($MODELO_AOVIVO)
-  tce legenda LINK        legenda do próprio YouTube em TXT (segundos)
+  tce legenda LINK        legenda do YouTube em TXT (~1 min) + processos e votos no painel
   tce arquivo CAMINHO     áudio/vídeo que já está no $APARELHO
   tce fiel [SESSAO]       refaz a última live gravada com o modelo grande
   tce nuvem LINK|ARQUIVO  transcrição integral no GitHub Actions (rápida)
@@ -732,7 +742,7 @@ cmd_menu() {
     echo "  1) AO VIVO   - transcrever uma live agora"
     echo "  2) GRAVADA   - transcrição integral de um vídeo (fiel)"
     echo "  3) NUVEM     - transcrição integral rápida no GitHub"
-    echo "  4) LEGENDA   - legenda do YouTube em TXT (segundos)"
+    echo "  4) PROCESSOS - legenda do YouTube (~1 min) + processos e votos no painel"
     echo "  5) ARQUIVO   - áudio/vídeo que está no $APARELHO"
     echo "  6) FIEL      - refazer a última live gravada"
     echo "  7) PAUTA     - processos da sessão (aviso quando cada um for citado)"
