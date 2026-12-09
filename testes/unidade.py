@@ -523,6 +523,9 @@ def pedir(metodo, caminho, corpo=None, cab=None):
 
 st, html = pedir("GET", "/")
 checar("página carrega", st == 200 and b"<script>" in html)
+# o Chrome de verdade pede o ícone da aba: não pode dar "não encontrado" (vira erro no console)
+checar("página traz o ícone da aba", b'rel="icon" href="data:image/svg+xml' in html)
+checar("pedido do ícone da aba não dá 404", pedir("GET", "/favicon.ico")[0] == 204)
 painel.adicionar([(5, "Bom dia, aberta a sessão."), (30, "Processo setecentos e oitenta e nove de 2026.")])
 st, corpo = pedir("GET", "/api?desde=0")
 j = json.loads(corpo)

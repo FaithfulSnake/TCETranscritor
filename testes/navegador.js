@@ -27,7 +27,9 @@ async function abrir(b, url) {
   const pg = await ctx.newPage();
   const erros = [];
   pg.on('pageerror', e => erros.push(String(e)));
-  pg.on('console', msg => { if (msg.type() === 'error') erros.push(msg.text()); });
+  // "Failed to load resource" do console não diz qual arquivo: o endereço vem pelo 'response'
+  pg.on('console', msg => { if (msg.type() === 'error' && !/^Failed to load resource/.test(msg.text())) erros.push(msg.text()); });
+  pg.on('response', r => { if (r.status() >= 400) erros.push(r.status() + ' ' + r.url()); });
   await pg.goto(url);
   return { pg, erros };
 }
@@ -50,7 +52,8 @@ async function sessaoLonga(b) {
   });
   const erros = [];
   pg.on('pageerror', e => erros.push(String(e)));
-  pg.on('console', msg => { if (msg.type() === 'error') erros.push(msg.text()); });
+  pg.on('console', msg => { if (msg.type() === 'error' && !/^Failed to load resource/.test(msg.text())) erros.push(msg.text()); });
+  pg.on('response', r => { if (r.status() >= 400) erros.push(r.status() + ' ' + r.url()); });
   const qtd = () => pg.$$eval('.par:not(.aviso)', els => els.length);
   const t0 = Date.now();
   await pg.goto(urls.longa);
@@ -159,8 +162,10 @@ async function testaVideoErros(b) {
   const g = await abrir(b, urls.vgravada);
   await g.pg.waitForSelector('.vAviso', { timeout: 15000 }).catch(() => {});
   checar('aviso explica que dá para tocar no horário', /horário de um trecho/.test(await g.pg.textContent('#caixa')), await g.pg.textContent('#caixa'));
-  const [aba] = await Promise.all([g.pg.waitForEvent('popup', { timeout: 10000 }).catch(() => null),
+  // aba nova pelo contexto: com "noopener" o Chrome de verdade não a liga à página como 'popup'
+  const [aba] = await Promise.all([g.pg.context().waitForEvent('page', { timeout: 10000 }).catch(() => null),
     g.pg.click('.par:nth-of-type(2) > time')]);
+  if (aba) await aba.waitForURL(/youtube\.com/, { timeout: 10000 }).catch(() => {});
   const end = aba ? aba.url() : '';
   checar('tocar em 00:01:00 abre o YouTube em 60 s', /watch\?v=gravad00001&t=60s/.test(end), end);
   checar('sem erro de JavaScript', g.erros.length === 0, g.erros);
@@ -172,7 +177,7 @@ async function testaVideoErros(b) {
   // se não abrir, fica com o Chromium do Playwright
   let b = null;
   if (process.env.NAVEGADOR_CANAL) {
-    b = await chromium.launch({ channel: process.env.NAVEGADOR_CANAL }).catch(e => {
+    b = await chromium.launch({ channel: process.env.NAVEGADOR_CANAL, headless: !process.env.NAVEGADOR_JANELA }).catch(e => {
       console.log('  (' + process.env.NAVEGADOR_CANAL + ' não abriu; uso o Chromium do Playwright)'); return null; });
   }
   if (!b) b = await chromium.launch();

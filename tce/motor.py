@@ -3732,6 +3732,7 @@ PAINEL_HTML = r"""<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>Taqui</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231a5fb4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='bold' text-anchor='middle' fill='white'%3ET%3C/text%3E%3C/svg%3E">
 <style>
 [hidden]{display:none!important}
 :root{--fundo:#f6f7f9;--cartao:#fff;--texto:#14181f;--suave:#5b6472;--linha:#e3e6eb;--marca:#0b5cad;
@@ -4950,6 +4951,8 @@ class Painel:
                     except ValueError:
                         desde, versao, rv, pv = 0, -1, -1, -1
                     return self._json(200, painel._resposta(desde, versao, "esperar" in q, rv, pv))
+                if partes.path == "/favicon.ico":   # o ícone já vai na página; isto só evita o "não encontrado"
+                    return self._enviar(204, b"", "image/x-icon")
                 if partes.path == "/txt" and painel.txt and os.path.exists(painel.txt):
                     with open(painel.txt, "rb") as f:
                         corpo = f.read()
