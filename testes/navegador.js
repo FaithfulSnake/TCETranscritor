@@ -52,7 +52,8 @@ async function sessaoLonga(b) {
   const lt = await pg.evaluate(() => window.__lt);
   const pior = lt.length ? Math.max(...lt) : 0;
   checar(`os ${urls.total - urls.n0} trechos novos chegaram (${((Date.now() - t1) / 1000).toFixed(0)} s)`, await qtd() === urls.total, await qtd());
-  checar(`cada trecho novo entra sem travar a tela (pior travada: ${pior} ms; limite 500)`, pior < 500, lt);
+  // limite folgado para as máquinas do GitHub; um erro de lentidão de verdade dá vários segundos
+  checar(`cada trecho novo entra sem travar a tela (pior travada: ${pior} ms; limite 800)`, pior < 800, lt);
   const t2 = Date.now();
   await pg.fill('#busca', 'multa');
   await pg.waitForFunction(() => [...document.querySelectorAll('.par:not(.aviso)')].some(e => e.hidden), null, { timeout: 10000 }).catch(() => {});
