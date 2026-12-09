@@ -20,6 +20,51 @@ async function abrir(b, url) {
 const visivel = (pg, sel) => pg.isVisible(sel).catch(() => false);
 const conta = (pg, sel) => pg.$$eval(sel, els => els.length);
 
+// sessão de 4 h no celular: abre rápido, cada trecho novo entra sem travar, a busca responde
+async function sessaoLonga(b) {
+  console.log('== sessão de ~4 h de verdade (35ª) num celular 4x mais lento');
+  const ctx = await b.newContext({ ...devices['Pixel 7'] });
+  const pg = await ctx.newPage();
+  const cdp = await ctx.newCDPSession(pg);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+  await pg.addInitScript(() => {
+    window.__lt = [];
+    try { new PerformanceObserver(l => l.getEntries().forEach(e => window.__lt.push(Math.round(e.duration))))
+      .observe({ type: 'longtask', buffered: true }); } catch (e) {}
+  });
+  const erros = [];
+  pg.on('pageerror', e => erros.push(String(e)));
+  pg.on('console', msg => { if (msg.type() === 'error') erros.push(msg.text()); });
+  const qtd = () => pg.$$eval('.par:not(.aviso)', els => els.length);
+  const t0 = Date.now();
+  await pg.goto(urls.longa);
+  await pg.waitForFunction(n => document.querySelectorAll('.par:not(.aviso)').length >= n, urls.n0, { timeout: 60000 }).catch(() => {});
+  const carga = Date.now() - t0;
+  checar(`abre as ${urls.n0} falas já transcritas em menos de 6 s (levou ${(carga / 1000).toFixed(1)} s)`, carga < 6000 && await qtd() >= urls.n0, await qtd());
+  await pg.waitForTimeout(1500);
+  const procs = await pg.$$eval('.procIni', els => els.length);
+  checar(`faixas dos processos desenhadas (${procs})`, procs >= 10, procs);
+  await pg.evaluate(() => { window.__lt = []; });
+  require('fs').writeFileSync(urls.sinal, '1');
+  const t1 = Date.now();
+  await pg.waitForFunction(n => document.querySelectorAll('.par:not(.aviso)').length >= n, urls.total, { timeout: 90000 }).catch(() => {});
+  await pg.waitForTimeout(1500);
+  const lt = await pg.evaluate(() => window.__lt);
+  const pior = lt.length ? Math.max(...lt) : 0;
+  checar(`os ${urls.total - urls.n0} trechos novos chegaram (${((Date.now() - t1) / 1000).toFixed(0)} s)`, await qtd() === urls.total, await qtd());
+  checar(`cada trecho novo entra sem travar a tela (pior travada: ${pior} ms; limite 500)`, pior < 500, lt);
+  const t2 = Date.now();
+  await pg.fill('#busca', 'multa');
+  await pg.waitForFunction(() => [...document.querySelectorAll('.par:not(.aviso)')].some(e => e.hidden), null, { timeout: 10000 }).catch(() => {});
+  const busca = Date.now() - t2;
+  checar(`busca em 4 h de texto responde em menos de 1,5 s (levou ${busca} ms)`, busca < 1500, busca);
+  await pg.fill('#busca', '');
+  await pg.waitForTimeout(800);
+  checar('sem erro de JavaScript', erros.length === 0, erros);
+  if (telas) await pg.screenshot({ path: telas + '/painel-sessao-longa.png' });
+  await ctx.close();
+}
+
 (async () => {
   const b = await chromium.launch();
   try {
@@ -75,12 +120,13 @@ const conta = (pg, sel) => pg.$$eval(sel, els => els.length);
     await p2.click('#folhaFiltros [data-fecha]'); await p2.waitForTimeout(400);
     checar('e fica grifada no texto', await conta(p2, 'mark.pal') > grifos, await conta(p2, 'mark.pal'));
     await p2.fill('#busca', 'rodovia'); await p2.waitForTimeout(500);
-    const vis = await p2.$$eval('.par:not(.aviso)', els => els.filter(e => !e.hidden).length);
+    const vis = await p2.$$eval('.par:not(.aviso)', els => els.filter(e => e.checkVisibility()).length);
     checar('busca mostra só os trechos com a palavra', vis > 0 && vis < 20, vis);
     await p2.fill('#busca', ''); await p2.waitForTimeout(400);
     checar('limpar a busca volta tudo e os marcadores de assunto', await conta(p2, '.assIni') === 3);
     if (telas) await p2.screenshot({ path: telas + '/painel-audiencia.png' });
     checar('ainda sem erro de JavaScript', a.erros.length === 0, a.erros);
+    if (urls.longa) await sessaoLonga(b);
   } catch (e) {
     console.log('  FALHA erro no teste: ' + e);
     falhas++;

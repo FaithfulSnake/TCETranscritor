@@ -5,6 +5,7 @@ pega erro de JavaScript que só aparece com a página rodando (o --check do node
   1. live do TCE: a página abre vazia e o texto vai chegando (pauta, processos, filtro, palavra)
   2. audiência pronta (perfil geral): palavras, assuntos e nada do TCE na tela
   3. palavra nova posta pelo próprio painel (botão Filtros > Palavras)
+  4. sessão de ~4 h de verdade (35ª) num celular 4x mais lento: abre rápido e não trava
 
 Precisa de node com o pacote playwright e o Chromium; sem eles, avisa e não falha.
 Uso: python3 testes/navegador.py [tce/motor.py]
@@ -91,12 +92,50 @@ p2.adicionar(aud)
 p2.definir_assuntos(m.assuntos(aud, fim=360))
 p2.atualizar(transcrito=m.hms(aud[-1][0]), pronto=True)
 
-r = subprocess.run([node, os.path.join(RAIZ, "testes", "navegador.js"), json.dumps({"live": u1, "audiencia": u2})],
-                   capture_output=True, text=True, timeout=180,
+# 4. sessão longa de verdade (35ª, ~4 h): o painel não pode ficar lento no celular
+urls = {"live": u1, "audiencia": u2}
+p3 = None
+real = sorted(x for x in os.listdir(os.path.join(RAIZ, "transcricoes")) if x.startswith("35"))
+if real:
+    longa = m.paragrafos_txt(os.path.join(RAIZ, "transcricoes", real[0]))
+    n0 = len(longa) - 40
+    rel3 = m.Relatorias(os.path.join(d, "filtros3.json"))
+    rel3.adicionar_filtro("contas de governo desaprovadas")
+    pal3 = m.Palavras(os.path.join(d, "palavras3.json"))
+    for x in ("Bacabal", "multa", "Imperatriz"):
+        pal3.adicionar(x)
+    rel3.analisar(longa[:n0], silencioso=True)
+    pal3.analisar(longa[:n0], silencioso=True)
+    p3 = m.Painel(real[0][:-4], "https://www.youtube.com/watch?v=falso456", "falso456", "aovivo", "", 18913,
+                  None, rel3, pal3)
+    sinal = os.path.join(d, "comecar")
+    urls.update(longa=p3.iniciar(), n0=n0, total=len(longa), sinal=sinal)
+    p3.adicionar(longa[:n0])
+    p3.atualizar(transcrito=m.hms(longa[n0 - 1][0]), atraso="00:00:20", gravando=True)
+
+    def alimentar_longa():
+        while not os.path.exists(sinal):      # espera a página carregar o que já foi transcrito
+            time.sleep(0.2)
+        for par in longa[n0:]:
+            pars = [par]
+            evf = rel3.analisar(pars)
+            evp = pal3.analisar(pars)
+            p3.adicionar(pars)
+            p3.alertar(evf)
+            p3.alertar([e for e in evp if not e["antigo"]])
+            p3.atualizar(transcrito=m.hms(par[0]), atraso="00:00:20", gravando=True)
+            time.sleep(0.35)
+
+    threading.Thread(target=alimentar_longa, daemon=True).start()
+
+r = subprocess.run([node, os.path.join(RAIZ, "testes", "navegador.js"), json.dumps(urls)],
+                   capture_output=True, text=True, timeout=300,
                    env={**os.environ, "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"})
 print(r.stdout, end="")
 if r.stderr.strip():
     print(r.stderr[-2000:])
 p1.encerrar(0)
 p2.encerrar(0)
+if p3 is not None:
+    p3.encerrar(0)
 sys.exit(r.returncode)
