@@ -16,7 +16,7 @@ sem administrador: [Windows](#no-computador-com-windows-sem-administrador) e
 | Só uma ideia rápida do que foi dito | **LEGENDA** | legenda automática do próprio YouTube em segundos |
 | Um áudio/vídeo que já está no celular | **ARQUIVO** | TXT do arquivo |
 | Aviso quando falarem um nome, palavra ou número | **PALAVRAS** (`tce palavra`) | aviso na hora, no painel e no fim do TXT |
-| Usar para audiências e outros vídeos (sem as coisas do TCE) | **PERFIL geral** (`tce perfil geral`) | só o texto e as palavras |
+| Usar para audiências e outros vídeos (sem as coisas do TCE) | **PERFIL geral** (`tce perfil geral`) | o texto, as palavras e os assuntos (início → fim) |
 
 O áudio vem **direto do YouTube** (não é gravado pelo alto-falante): dá para apagar a
 tela, usar o WhatsApp e ouvir outras coisas sem atrapalhar a transcrição.
@@ -169,6 +169,14 @@ TXT, **PALAVRAS PROCURADAS** com cada horário e o trecho. `tce palavra` mostra 
 do TCE, e ficam o texto, o painel e as palavras. Funciona com link do YouTube, link de
 outro site (o yt-dlp aceita milhares) e áudio/vídeo do celular (`tce arquivo`).
 Para voltar: `tce perfil tce`. Para um TXT já pronto: `tce analisar ARQUIVO.txt`.
+
+No perfil geral, no fim de cada transcrição (de 5 min ou mais) sai também **ASSUNTOS**: os
+trechos em que se falou da mesma coisa, com **início → fim** e as palavras que marcam cada um,
+por exemplo `A2 [00:01:54 → 00:04:00, 2 min 06 s] caminhão, rodovia, acidente, moto`. No painel,
+cada assunto vira um marcador no texto e uma lista (botão Filtros) para pular até o trecho.
+É separação automática pelas palavras faladas (sem internet): serve para achar o trecho, não
+para citar. Testada nas sessões do TCE já transcritas, os cortes caíram perto do início real
+dos processos. Para ligar também no perfil tce: `ASSUNTOS=sim` na configuração (`nao` desliga).
 
 ### Filtros: aviso por tipo de processo e resultado
 Escreva do seu jeito o que você quer acompanhar, antes ou durante a live:

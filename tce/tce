@@ -26,6 +26,7 @@ NOTIFICAR=auto                      # notificação com o progresso: auto | 1 | 
 AVISO_PAUTA=auto                    # notificação quando um processo da pauta é citado: auto | 1 | 0
 PAINEL=auto                         # auto (sempre) | sim | nao: painel no navegador (texto, avisos, processos)
 PERFIL=tce                          # tce (pauta, processos, filtros) | geral (audiência, reunião, aula...)
+ASSUNTOS=auto                       # separa os assuntos (início → fim): auto (só no perfil geral) | sim | nao
 ABRIR_PAINEL=1                      # 1: abre o navegador sozinho; 0: só mostra o endereço
 PROMPT=""
 REPO=""
@@ -84,7 +85,8 @@ export TCE_DADOS TCE_WHISPER="$WHISPER" TCE_VAD="$MODELOS_DIR/$VAD_ARQ" \
        TCE_GUARDAR_AUDIO="$GUARDAR_AUDIO" TCE_REPO="$REPO" TCE_TOKEN \
        TCE_MODELO_NUVEM="$MODELO_NUVEM" TCE_PARTES_NUVEM="$PARTES_NUVEM" \
        TCE_PAINEL="${TCE_PAINEL:-$PAINEL}" TCE_ABRIR_PAINEL="${TCE_ABRIR_PAINEL:-$ABRIR_PAINEL}" \
-       TCE_AVISO_PAUTA="${TCE_AVISO_PAUTA:-$AVISO_PAUTA}" TCE_PERFIL="${TCE_PERFIL:-$PERFIL}"
+       TCE_AVISO_PAUTA="${TCE_AVISO_PAUTA:-$AVISO_PAUTA}" TCE_PERFIL="${TCE_PERFIL:-$PERFIL}" \
+       TCE_ASSUNTOS="${TCE_ASSUNTOS:-$ASSUNTOS}"
 [ -n "$PROMPT" ] && export TCE_PROMPT="$PROMPT"
 export TCE_WHISPER_EXTRA="${TCE_WHISPER_EXTRA-$WHISPER_EXTRA}"   # a variável de ambiente vale mais
 
@@ -654,7 +656,7 @@ cmd_perfil() {
   if [ -z "$novo" ]; then
     echo "Perfil atual: $TCE_PERFIL"
     echo "  tce   - sessões do TCE: pauta, processos relatados (início, fim e decisão) e filtros"
-    echo "  geral - qualquer vídeo ou áudio (audiência, reunião, aula): o texto e as palavras"
+    echo "  geral - qualquer vídeo ou áudio (audiência, reunião, aula): o texto, as palavras e os assuntos"
     read -r -p "Trocar para [tce/geral, Enter mantém]: " novo || true
     [ -n "$novo" ] || return 0
   fi
@@ -804,7 +806,7 @@ Taqui - transcrição de lives, vídeos e áudios (offline, grátis). Perfil: $T
   tce filtro "TEXTO"      aviso quando um processo relatado se encaixar (ex.: contas de governo desaprovadas)
   tce relatorias [TXT]    processos relatados (início, fim, decisão) de um TXT pronto e os filtros
   tce palavra "TEXTO"     aviso quando alguém falar um nome, número ou assunto (qualquer vídeo)
-  tce analisar [TXT]      procura as palavras e os processos num TXT pronto (abre o painel)
+  tce analisar [TXT]      procura as palavras, os processos e os assuntos num TXT pronto (abre o painel)
   tce perfil [tce|geral]  tce: sessões do TCE · geral: audiência, reunião, aula, qualquer áudio
   tce painel              abre de novo o texto ao vivo no navegador
   tce cookies             usa a sua conta do YouTube (resolve robô/idade de vez)

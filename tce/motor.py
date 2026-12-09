@@ -26,6 +26,7 @@ import datetime as dt
 import glob
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -3184,6 +3185,250 @@ def linhas_palavras(pal: Palavras | None) -> list[str]:
     return linhas
 
 
+# ----------------------------------------------------------------------------
+# assuntos: trechos em que se falou da mesma coisa (aproximado)
+# ----------------------------------------------------------------------------
+# Para audiências, reuniões e qualquer fala longa: separa o texto onde o vocabulário muda
+# (TextTiling: compara as palavras dos minutos antes e depois de cada ponto) e dá a cada trecho
+# as palavras que mais o distinguem dos outros. Não usa internet nem modelo: é estatística das
+# palavras, então é aproximado — serve para achar no vídeo/áudio, não para citar.
+
+_ASS_PARADAS = set("""
+a o e as os um uma uns umas de da do das dos em no na nos nas ao aos à às por pelo pela pelos
+pelas para pra pro com sem que se nao sim ja foi ser sao era eram ha isso isto esse essa este
+esta esses essas estes estas aquele aquela aquilo ele ela eles elas eu nos voce voces lhe lhes
+me te mim meu minha meus minhas seu sua seus suas nosso nossa dele dela deles delas senhor
+senhora senhores senhoras excelencia vossa doutor doutora tambem entao aqui ali la muito muita
+muitos muitas bem mal mais menos mas ou porque quando onde qual quais quem como entre sobre
+ate depois antes ainda tem ter tinha tenho temos tinham vai vou vamos fazer feito faz fez
+num numa coisa coisas agora hoje dia todos todas todo toda tudo nada algum alguma alguns
+algumas outro outra outros outras mesmo mesma mesmos mesmas cada aqui so apenas porem pois
+assim tal tais esta estao estava estavam estamos fica ficou pode podem poderia deve devem
+disse diz dizer falar fala falou certo certa entendeu entendi acho achar olha veja ver vem
+vez vezes sendo sido seria serao sera sejam seja houve haver havia aquelas aqueles
+primeiro primeira segundo segunda ponto parte questao forma momento caso casos sentido
+obrigado obrigada bom boa dias tarde noite gente ne ai ta tao tanto tanta tantos tantas
+tendo possa possam cuida cuidam cuidando dentre votando voto votos voto entendo propondo propoe
+acompanho acompanha manifestou manifesta tiveram terminou vossas nobre excelentissimo excelentissima
+relato relator relatora relatoria conselheiro conselheira conselheiros processo processos numero
+sessao declaro respectivo respectiva instruida instruido devidamente varias varios visando inclusive
+atual diferentes salva prestar totais quero queria gostaria pedir peco digo dizendo falando chama
+chamado chamada pessoa pessoas senhoria presidente presidenta exatamente realmente justamente
+inclusive sobretudo portanto contudo todavia enquanto embora conforme segundo durante desde apos
+""".split())
+
+
+def _ass_raiz(w: str) -> str:
+    """Junta singular/plural e algumas variações (licitacao/licitacoes, contrato/contratos)."""
+    for suf, novo in (("coes", "cao"), ("soes", "sao"), ("oes", "ao"), ("aes", "ao"), ("ais", "al"),
+                      ("eis", "el"), ("is", "il"), ("ns", "m"), ("res", "r"), ("zes", "z"), ("s", "")):
+        if w.endswith(suf) and len(w) - len(suf) >= 4:
+            return w[: len(w) - len(suf)] + novo
+    return w
+
+
+def _ass_palavras(texto: str) -> list[tuple[str, str]]:
+    """(raiz, forma original) das palavras que contam para o assunto."""
+    out = []
+    for orig in re.findall(r"[^\W\d_]{4,}", texto or ""):
+        w = sem_acento(orig.lower())
+        if w in _ASS_PARADAS:
+            continue
+        out.append((_ass_raiz(w), orig.lower()))
+    return out
+
+
+LIMIAR_JUNTAR = 0.3
+
+
+def assuntos(pars, fim: float | None = None, minimo: float | None = None) -> list[dict]:
+    """[{t, fim, h, fim_h, chaves: [palavras], trecho}] — vazio se a fala for curta demais."""
+    pars = [(float(t), tx) for t, tx in pars or () if tx and not tx.startswith("[")]
+    if len(pars) < 6:
+        return []
+    ini = pars[0][0]
+    fim = float(fim) if fim is not None else pars[-1][0] + min(120.0, len(pars[-1][1]) / 15.0)
+    dur = fim - ini
+    if dur < 300:                                    # menos de 5 min: não vale separar
+        return []
+    minimo = minimo or max(90.0, min(600.0, dur / 25))   # trecho mínimo: 1,5 a 10 min
+    janela = max(90.0, minimo)                           # segundos comparados antes/depois
+    # unidades de ~20 s (parágrafo longo da versão fiel é dividido pelo tamanho)
+    unidades = []
+    for k, (t, tx) in enumerate(pars):
+        t2 = pars[k + 1][0] if k + 1 < len(pars) else fim
+        frases = [f for f in re.split(r"(?<=[.!?])\s+", tx) if f.strip()] or [tx]
+        passo = max(0.0, t2 - t) / len(frases)
+        for j, f in enumerate(frases):
+            unidades.append((t + j * passo, f))
+    pal = [_ass_palavras(f) for _, f in unidades]
+    tempos = [t for t, _ in unidades]
+    n = len(unidades)
+
+    def contagem(a: int, b: int) -> dict:
+        c = {}
+        for k in range(max(0, a), min(n, b)):
+            for r, _ in pal[k]:
+                c[r] = c.get(r, 0) + 1
+        return c
+
+    def cosseno(x: dict, y: dict) -> float:
+        if not x or not y:
+            return 0.0
+        num = sum(v * y.get(k, 0) for k, v in x.items())
+        den = math.sqrt(sum(v * v for v in x.values()) * sum(v * v for v in y.values()))
+        return num / den if den else 0.0
+
+    # semelhança entre os ~'janela' segundos antes e depois de cada ponto
+    sims = []
+    a = b = 0
+    for k in range(1, n):
+        t = tempos[k]
+        while a < k and tempos[a] < t - janela:
+            a += 1
+        b = max(b, k)
+        while b < n and tempos[b] < t + janela:
+            b += 1
+        sims.append((k, cosseno(contagem(a, k), contagem(k, b))))
+    if not sims:
+        return []
+    vals = [s for _, s in sims]
+    # suaviza um pouco (média de 3) e mede a profundidade de cada vale
+    suav = [sum(vals[max(0, i - 1):i + 2]) / len(vals[max(0, i - 1):i + 2]) for i in range(len(vals))]
+    prof = []
+    for i, s in enumerate(suav):
+        # o pico mais próximo de cada lado (como no TextTiling)
+        j = i
+        while j > 0 and suav[j - 1] >= suav[j]:
+            j -= 1
+        esq = suav[j]
+        j = i
+        while j < len(suav) - 1 and suav[j + 1] >= suav[j]:
+            j += 1
+        dir_ = suav[j]
+        prof.append((esq - s) + (dir_ - s))
+    media = sum(prof) / len(prof)
+    desvio = math.sqrt(sum((p - media) ** 2 for p in prof) / len(prof))
+    corte = media + desvio * 0.5
+    candidatos = sorted(((prof[i], sims[i][0]) for i in range(len(prof)) if prof[i] > corte and prof[i] > 0.05),
+                        reverse=True)
+    cortes = []
+    for p, k in candidatos:                           # os vales mais fundos primeiro, longe uns dos outros
+        t = tempos[k]
+        if t - ini < minimo or fim - t < minimo:
+            continue
+        # o ponto exato: onde o antes e o depois menos se parecem, perto do vale
+        perto = [(vals[i], sims[i][0]) for i in range(len(sims)) if abs(tempos[sims[i][0]] - t) <= janela / 2]
+        k2 = min(perto)[1] if perto else k
+        if tempos[k2] - ini >= minimo and fim - tempos[k2] >= minimo:
+            k, t = k2, tempos[k2]
+        if all(abs(t - tempos[c]) >= minimo for c in cortes):
+            cortes.append(k)
+    cortes.sort()
+    # trechos vizinhos que falam da mesma coisa viram um só
+    # (palavras que aparecem na fala toda — "contas", "município" — quase não pesam)
+    lim = [0] + cortes + [n]
+    cs = [contagem(x, y) for x, y in zip(lim, lim[1:])]
+    df_ini = {}
+    for c in cs:
+        for r in c:
+            df_ini[r] = df_ini.get(r, 0) + 1
+    idf = {r: math.log((len(cs) + 1) / v) for r, v in df_ini.items()}
+
+    def pesado(c: dict) -> dict:
+        return {r: v * idf.get(r, 0.0) for r, v in c.items()}
+    while cortes:
+        lim = [0] + cortes + [n]
+        cs = [pesado(contagem(x, y)) for x, y in zip(lim, lim[1:])]
+        par = max(range(len(cortes)), key=lambda i: cosseno(cs[i], cs[i + 1]))
+        if cosseno(cs[par], cs[par + 1]) < LIMIAR_JUNTAR:
+            break
+        del cortes[par]
+    limites = [0] + cortes + [n]
+    segs = []
+    for x, y in zip(limites, limites[1:]):
+        c = contagem(x, y)
+        formas = {}
+        for k in range(x, y):
+            for r, o in pal[k]:
+                formas.setdefault(r, {})
+                formas[r][o] = formas[r].get(o, 0) + 1
+        segs.append({"ini": x, "fim": y, "c": c, "formas": formas})
+    nseg = len(segs)
+    df = {}
+    for s in segs:
+        for r in s["c"]:
+            df[r] = df.get(r, 0) + 1
+    total = sum(sum(s["c"].values()) for s in segs) or 1
+    geral = {}
+    for s in segs:
+        for r, v in s["c"].items():
+            geral[r] = geral.get(r, 0) + v
+    out = []
+    for i, s in enumerate(segs):
+        tam = sum(s["c"].values()) or 1
+        notas = []
+        for r, v in s["c"].items():
+            if v < 2:
+                continue
+            # frequente aqui, rara no resto da fala
+            nota = (v / tam) * math.log((nseg + 1) / df[r]) if nseg > 1 else v / tam
+            nota *= math.log(1 + v) * (v / tam) / max(geral[r] / total, 1e-9) ** 0.5
+            notas.append((nota, r))
+        notas.sort(reverse=True)
+        chaves = []
+        for _, r in notas:
+            forma = max(s["formas"][r].items(), key=lambda kv: kv[1])[0]
+            if forma not in chaves:
+                chaves.append(forma)
+            if len(chaves) >= 5:
+                break
+        t0 = ini if i == 0 else tempos[s["ini"]]
+        t1 = fim if i == nseg - 1 else tempos[s["fim"]]
+        out.append({"n": i + 1, "t": round(t0, 2), "fim": round(t1, 2), "h": hms(t0), "fim_h": hms(t1),
+                    "dur": round(t1 - t0, 2), "dur_txt": duracao_curta(t1 - t0), "chaves": chaves,
+                    "trecho": unidades[s["ini"]][1][:160]})
+    return out if len(out) >= 2 else []
+
+
+def linhas_assuntos(lista) -> list[str]:
+    if not lista:
+        return []
+    linhas = ["", LINHA, "ASSUNTOS (separação automática e aproximada pelas palavras faladas; confira no vídeo/áudio):",
+              ""]
+    for a in lista:
+        linhas.append(f"  A{a['n']} [{a['h']} → {a['fim_h']}, {duracao_curta(a['dur'])}] "
+                      f"{', '.join(a['chaves']) or '(sem palavras marcantes)'}")
+        linhas.append(f"       começa com: \"{a['trecho']}\"")
+    return linhas
+
+
+def quer_assuntos(a) -> bool:
+    v = str(getattr(a, "assuntos", "auto") or "auto").lower()
+    if v in ("sim", "s", "1", "yes"):
+        return True
+    if v in ("nao", "não", "n", "0", "no"):
+        return False
+    return perfil_geral(a)
+
+
+def assuntos_de_pars(a, pars, fim=None, escrever=None) -> list[dict]:
+    """Separa os assuntos (perfil geral, ou --assuntos sim), mostra e (se der) põe no TXT."""
+    if not quer_assuntos(a):
+        return []
+    try:
+        lst = assuntos(pars, fim)
+        linhas = linhas_assuntos(lst)
+        for linha in linhas[2:]:
+            avisar(linha)
+        if escrever is not None and linhas:
+            escrever(linhas)
+        return lst
+    except Exception as e:  # noqa: BLE001 - extra: nunca atrapalha o TXT
+        avisar(f"   (erro ao separar os assuntos: {e})")
+        return []
+
+
 def notificar_palavra(ativo: bool, ev: dict, url_painel: str = "") -> None:
     if not ativo or not _NOTIFICACAO_OK or not shutil.which("termux-notification"):
         return
@@ -3296,7 +3541,8 @@ def cmd_filtro(a) -> int:
     return 0
 
 
-def painel_pronto(a, titulo: str, link: str, txt: str, pars, pauta, rel, pal: Palavras | None = None) -> None:
+def painel_pronto(a, titulo: str, link: str, txt: str, pars, pauta, rel, pal: Palavras | None = None,
+                  ass=None) -> None:
     """Abre o painel com uma transcrição inteira já pronta: o texto, os avisos da pauta e
     dos filtros, e a lista de processos relatados. Fica aberto até Enter no Termux."""
     if not quer_painel(a, False) or not pars:
@@ -3317,16 +3563,21 @@ def painel_pronto(a, titulo: str, link: str, txt: str, pars, pauta, rel, pal: Pa
                 eventos = [rel._evento(f, r, n, True) for f in rel.filtros.todos()
                            for r, n in rel.achados(f) if n >= 2]
             painel.alertar(eventos)
-        if pal is not None:     # a 1ª vez (exata, se houver) que cada palavra foi falada
-            with pal.lock:
-                prim = []
-                for p in pal.todas():
-                    ocs = pal.achados.get(p["id"], [])
-                    o = next((x for x in ocs if x["exato"]), ocs[0] if ocs else None)
-                    if o:
-                        prim.append({"tipo": "palavra", "palavra": p["texto"], "palavra_id": p["id"],
-                                     "rotulo": p["texto"], "forca": "forte" if o["exato"] else "talvez", **o})
-            painel.alertar(sorted(prim, key=lambda e: e["t"]))
+        try:
+            if pal is not None:     # a 1ª vez (exata, se houver) que cada palavra foi falada
+                with pal.lock:
+                    prim = []
+                    for p in pal.todas():
+                        ocs = pal.achados.get(p["id"], [])
+                        o = next((x for x in ocs if x["exato"]), ocs[0] if ocs else None)
+                        if o:
+                            prim.append({"tipo": "palavra", "palavra": p["texto"], "palavra_id": p["id"],
+                                         "rotulo": p["texto"], "forca": "forte" if o["exato"] else "talvez", **o})
+                painel.alertar(sorted(prim, key=lambda e: e["t"]))
+            if ass:
+                painel.definir_assuntos(ass)
+        except Exception as e:  # noqa: BLE001 - o TXT já está pronto; o painel é extra
+            avisar(f"   (aviso: {e})")
         painel.atualizar(transcrito=hms(pars[-1][0]), pronto=True)
         segurar_painel(painel)
     finally:
@@ -3381,8 +3632,9 @@ def relatorias_de_txt(a, caminho: str, anexar: bool = False) -> None:
                     avisar(linha)
                 anexar_linhas(linhas)
         pal = palavras_de_pars(a, pars, anexar_linhas)
+        ass = assuntos_de_pars(a, pars, fim_estimado(pars), anexar_linhas)
         titulo, link = titulo_do_txt(caminho)
-        painel_pronto(a, titulo, link, caminho, pars, pauta, rel, pal)
+        painel_pronto(a, titulo, link, caminho, pars, pauta, rel, pal, ass)
     except Exception as e:  # noqa: BLE001 - o TXT já está salvo; isto é só um extra
         avisar(f"   (não consegui montar a lista de processos: {e})")
 
@@ -3445,8 +3697,9 @@ def cmd_relatorias(a) -> int:
                 avisar(linha)
         elif perfil_geral(a):
             avisar('>> Nenhuma palavra salva. Exemplo: tce palavra "licitação"')
+    ass = assuntos_de_pars(a, pars, fim_estimado(pars))
     titulo, link = titulo_do_txt(caminho)
-    painel_pronto(a, titulo, link, caminho, pars, pauta, rel, pal)
+    painel_pronto(a, titulo, link, caminho, pars, pauta, rel, pal, ass)
     return 0
 
 
@@ -3524,6 +3777,8 @@ mark{background:var(--destaque);color:inherit;border-radius:3px;padding:0 1px}
 border-left:6px solid var(--marca);font-size:14px;line-height:1.45}
 .procIni .t1{font-weight:800;font-size:15.5px}.procIni b{font-variant-numeric:tabular-nums}
 .procIni .t3{color:var(--suave);font-size:13px}
+.assIni{margin:18px 0 4px;padding:6px 10px;border-left:4px solid var(--marca);background:var(--cartao);
+border-radius:0 8px 8px 0;font-size:14px;color:var(--suave)}.assIni b{color:var(--texto)}
 .procFim{margin:2px 0 16px;padding:6px 10px;border-radius:10px;font-size:13px;color:var(--suave);
 border:1px dashed var(--linha);border-left:6px solid var(--marca)}
 .par.emproc{border-left:6px solid var(--marca);padding-left:8px}
@@ -3660,6 +3915,12 @@ processos da sessão: aviso quando cada um for citado.</span></div></main>
   <div class="exemplos" id="palExemplos"></div>
   <div id="palavrasLista"></div>
   </div>
+  <div id="secaoAssuntos" hidden>
+  <h3>Assuntos <span class="chip" id="assQtd"></span></h3>
+  <p class="nota">Separação automática e aproximada: trechos em que se falou da mesma coisa, com as palavras que
+  mais aparecem neles. Toque no horário para ir até o trecho; confira no vídeo/áudio.</p>
+  <div id="assLista"></div>
+  </div>
   <div id="secaoTCE">
   <h3>Filtros de processo (TCE)</h3>
   <p class="nota">Escreva do seu jeito o que procura. Quando um processo relatado se encaixar, aparece um aviso
@@ -3692,6 +3953,7 @@ const guarda = {get(k, p){try{const v = localStorage.getItem("tce." + k); return
   set(k, v){try{localStorage.setItem("tce." + k, v)}catch(e){}}};
 let pars = [], versao = -1, fim = false, info = {}, seguir = true, termo = "", falhas = 0, sessao = null;
 let pauta = null, ultimoAlerta = -1, alertaAtual = null, audio = null, rel = null, relV = -1;
+let assuntos = [], assChave = "";
 let palavras = null, palV = -1, palRx = null, palChave = "", tem = {pauta: true, filtros: true, palavras: true};
 const lista = $("#lista"), vazio = $("#vazio");
 
@@ -3759,7 +4021,7 @@ function refazLista(){
   lista.textContent = "";
   if(!pars.length){lista.append(vazio); return}
   const f = document.createDocumentFragment(); pars.forEach(p => f.append(desenha(p, false))); lista.append(f);
-  marcaCitados(); marcaProcessos();
+  marcaCitados(); marcaProcessos(); marcaAssuntos();
 }
 function paragrafoEm(t){   // o parágrafo de fala (não as marcas) que começa em t ou logo antes
   let melhor = null;
@@ -3803,6 +4065,33 @@ function marcaProcessos(){
       dentro[dentro.length - 1].after(fim);
     }
   });
+}
+function marcaAssuntos(){
+  lista.querySelectorAll(".assIni").forEach(d => d.remove());
+  if(!assuntos.length || termo) return;
+  const ps = [...lista.querySelectorAll(".par:not(.aviso)")];
+  assuntos.forEach(a => {
+    const d = ps.find(x => parseFloat(x.dataset.t) >= a.t - 0.5);
+    if(!d) return;
+    const m = el("div", "assIni");
+    m.append("Assunto A" + a.n + " · ", el("b", "", a.h), " → ", el("b", "", a.fim_h),
+      " · " + (a.chaves.length ? a.chaves.join(", ") : "sem palavras marcantes"));
+    (d.previousElementSibling && d.previousElementSibling.classList.contains("procIni") ? d.previousElementSibling : d).before(m);
+  });
+}
+function desenhaAssuntos(){
+  $("#secaoAssuntos").hidden = !assuntos.length;
+  $("#assQtd").textContent = assuntos.length + "";
+  const caixa = $("#assLista"); caixa.textContent = "";
+  for(const a of assuntos){
+    const c = el("div", "filtro"), cab = el("div", "cab");
+    cab.append(el("div", "txt", "A" + a.n + " · " + (a.chaves.length ? a.chaves.join(", ") : "sem palavras marcantes")));
+    c.append(cab);
+    const m = el("div", "mencoes");
+    m.append(botaoTempo(a.h + " → " + a.fim_h, a.t, "forte"), el("span", "nota", " " + a.dur_txt));
+    c.append(m, el("div", "ult", "Começa com: “" + a.trecho + "”"));
+    caixa.append(c);
+  }
 }
 function marcaCitados(){
   document.querySelectorAll(".par.citado").forEach(d => d.classList.remove("citado"));
@@ -4089,11 +4378,13 @@ async function puxa(){
       }
       const pautaAntes = JSON.stringify(pauta);
       pauta = j.pauta; if(JSON.stringify(pauta) !== pautaAntes){desenhaPauta(); marcaCitados()}
-      if(j.tem){tem = j.tem; $("#btPauta").hidden = !tem.pauta; $("#vazioPauta").hidden = !tem.pauta;
+      if(j.tem){tem = j.tem; $("#btPauta").hidden = !tem.pauta; vazio.querySelector("#vazioPauta").hidden = !tem.pauta;
         $("#secaoTCE").hidden = !tem.filtros; $("#secaoPalavras").hidden = !tem.palavras;
         $("#btFiltros").hidden = !tem.filtros && !tem.palavras}
       if(j.relatorias){rel = j.relatorias; relV = rel.v; desenhaFiltros(); marcaProcessos()}
       if(j.palavras){palavras = j.palavras; palV = palavras.v; desenhaPalavras(); if(montaPalRx()) refazLista()}
+      if(j.assuntos){const ch = JSON.stringify(j.assuntos);
+        if(ch !== assChave){assChave = ch; assuntos = j.assuntos; desenhaAssuntos(); marcaAssuntos()}}
       trataAlertas(j.alertas || []);
       mostraSituacao(j.situacao); fim = !!j.situacao.fim;
     }catch(e){
@@ -4169,6 +4460,7 @@ class Painel:
         self.info = {"titulo": titulo, "link": link, "video": video}
         self.modo, self.txt, self.porta, self.pauta = modo, txt, porta, pauta
         self.relatorias, self.palavras = relatorias, palavras
+        self.assuntos = []
         self.pars: list[dict] = []
         self.alertas: list[dict] = []
         self.serie = 0
@@ -4201,6 +4493,12 @@ class Painel:
                 self.serie += 1
                 self.alertas.append({**av, "n": self.serie, "antigo": antigos})
             del self.alertas[:-300]
+            self.versao += 1
+            self.cond.notify_all()
+
+    def definir_assuntos(self, lista) -> None:
+        with self.cond:
+            self.assuntos = list(lista or [])
             self.versao += 1
             self.cond.notify_all()
 
@@ -4237,6 +4535,8 @@ class Painel:
                               if self.pauta is not None else None),
                     "tem": {"pauta": self.pauta is not None, "filtros": self.relatorias is not None,
                             "palavras": self.palavras is not None}}
+            if self.assuntos:
+                resp["assuntos"] = self.assuntos
         pal = self.palavras
         if pal is not None and pv != pal.versao:    # idem para as palavras
             try:
@@ -4851,6 +5151,14 @@ def executar(a, fonte_fabrica, *, estado: Estado, sessao: str, titulo: str, sufi
                 escritor.linhas(linhas)
         except Exception:
             pass
+        if quer_assuntos(a):
+            try:
+                escritor.tamanho()        # grava o que falta antes de reler
+                lst_ass = assuntos_de_pars(a, paragrafos_txt(txt), pos, escritor.linhas)
+                if painel is not None and lst_ass:
+                    painel.definir_assuntos(lst_ass)
+            except Exception:
+                pass
         if completo:
             escritor.linhas(rodape(pos, time.time() - t0, True))
             estado.atualizar(concluido=True, txt_bytes=escritor.tamanho())
@@ -5237,10 +5545,11 @@ def cmd_legenda(a) -> int:
         except Exception as e:  # noqa: BLE001 - o TXT da legenda sai de qualquer jeito
             avisar(f"   (erro no identificador de relatorias: {e})")
     pal = palavras_de_pars(a, pars, esc.linhas)
+    ass = assuntos_de_pars(a, pars, fim_estimado(pars), esc.linhas)
     esc.fechar()
     avisar_galeria(txt)
     avisar(f"\n>> Pronto! TXT salvo em:\n   {txt}")
-    painel_pronto(a, info["titulo"], info["url"], txt, pars, pauta, rel, pal)
+    painel_pronto(a, info["titulo"], info["url"], txt, pars, pauta, rel, pal, ass)
     return 0
 
 
@@ -5862,6 +6171,8 @@ def opcoes_perfil(p: argparse.ArgumentParser) -> None:
                    help="tce (sessões do TCE: pauta, processos, filtros) ou geral (qualquer vídeo/áudio)")
     p.add_argument("--palavras", default=os.environ.get("TCE_PALAVRAS", "auto"),
                    help="avisa quando falarem as palavras salvas (tce palavra): auto, nao")
+    p.add_argument("--assuntos", default=os.environ.get("TCE_ASSUNTOS", "auto"),
+                   help="separa os assuntos falados (início → fim): auto (só no perfil geral), sim, nao")
 
 
 def opcoes_comuns(p: argparse.ArgumentParser) -> None:

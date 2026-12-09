@@ -30,7 +30,7 @@ jobs:
       - name: shellcheck
         run: shellcheck -S warning instalar.sh tce/tce testes/rodar.sh testes/termux-ci.sh testes/rapidos.sh testes/fumaca-termux.sh
       - name: Python compila
-        run: python3 -m py_compile tce/motor.py tce/tce_windows.py testes/yt-dlp-falso testes/whisper-falso testes/unidade.py
+        run: python3 -m py_compile tce/motor.py tce/tce_windows.py testes/yt-dlp-falso testes/whisper-falso testes/unidade.py testes/navegador.py
       - name: Testes rápidos (pauta, erros do YouTube, painel, JavaScript do painel)
         run: python3 testes/unidade.py
 
@@ -38,7 +38,7 @@ jobs:
     # lives simuladas: o YouTube barrando a leitura dos dados, a consulta da situação,
     # dizendo "acabou" por engano, pedindo idade no meio... (sem YouTube e sem whisper de verdade)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Instalar ffmpeg e yt-dlp
@@ -50,6 +50,11 @@ jobs:
         env:
           SAIDA_TESTES: /tmp/simulados
         run: bash testes/rapidos.sh
+      - name: Painel num navegador de verdade (Chromium, tela de celular)
+        run: |
+          npm install --no-save --no-audit --no-fund --silent playwright@1.49.1
+          npx playwright install --with-deps chromium >/dev/null
+          NAVEGADOR_TELAS=/tmp/simulados python3 testes/navegador.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:

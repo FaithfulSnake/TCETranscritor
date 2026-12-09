@@ -56,6 +56,7 @@ PADRAO = {
     "PAINEL": "auto",          # auto (sempre) | sim | nao: painel no navegador
     "ABRIR_PAINEL": "1",
     "PERFIL": "tce",           # tce (pauta, processos, filtros) | geral (audiência, reunião, aula...)
+    "ASSUNTOS": "auto",        # separa os assuntos (início → fim): auto (só no perfil geral) | sim | nao
 }
 
 
@@ -105,6 +106,7 @@ def preparar_ambiente() -> None:
         "TCE_PAINEL": os.environ.get("TCE_PAINEL", CFG["PAINEL"]),
         "TCE_ABRIR_PAINEL": os.environ.get("TCE_ABRIR_PAINEL", CFG["ABRIR_PAINEL"]),
         "TCE_PERFIL": os.environ.get("TCE_PERFIL", CFG["PERFIL"]),
+        "TCE_ASSUNTOS": os.environ.get("TCE_ASSUNTOS", CFG["ASSUNTOS"]),
     })
     if CFG["PROMPT"]:
         os.environ["TCE_PROMPT"] = CFG["PROMPT"]
@@ -490,7 +492,7 @@ def cmd_perfil(args):
     if not novo:
         print(f"Perfil atual: {atual}")
         print("  tce   - sessões do TCE: pauta, processos relatados (início, fim e decisão) e filtros")
-        print("  geral - qualquer vídeo ou áudio (audiência, reunião, aula): o texto e as palavras")
+        print("  geral - qualquer vídeo ou áudio (audiência, reunião, aula): o texto, as palavras e os assuntos")
         try:
             novo = input("Trocar para [tce/geral, Enter mantém]: ").strip().lower()
         except EOFError:
@@ -602,7 +604,7 @@ Perfil: {os.environ.get('TCE_PERFIL', 'tce')}   (o comando taqui faz o mesmo que
   tce filtro "TEXTO"      aviso quando um processo relatado se encaixar (ex.: "contas de governo desaprovadas")
   tce relatorias [TXT]    processos relatados (início, fim, decisão) de um TXT pronto
   tce palavra "TEXTO"     aviso quando alguém falar um nome, número ou assunto (qualquer vídeo)
-  tce analisar [TXT]      procura as palavras e os processos num TXT pronto (abre o painel)
+  tce analisar [TXT]      procura as palavras, os processos e os assuntos num TXT pronto (abre o painel)
   tce perfil [tce|geral]  tce: sessões do TCE · geral: audiência, reunião, aula, qualquer áudio
   tce painel              abre de novo o texto ao vivo no navegador
   tce cookies             usa a sua conta do YouTube (resolve robô/idade de vez)

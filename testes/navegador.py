@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Painel aberto num navegador DE VERDADE (Chromium, tela de celular), como a pessoa vê:
+pega erro de JavaScript que só aparece com a página rodando (o --check do node não pega).
+
+  1. live do TCE: a página abre vazia e o texto vai chegando (pauta, processos, filtro, palavra)
+  2. audiência pronta (perfil geral): palavras, assuntos e nada do TCE na tela
+  3. palavra nova posta pelo próprio painel (botão Filtros > Palavras)
+
+Precisa de node com o pacote playwright e o Chromium; sem eles, avisa e não falha.
+Uso: python3 testes/navegador.py [tce/motor.py]
+"""
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MOTOR = sys.argv[1] if len(sys.argv) > 1 else os.path.join(RAIZ, "tce", "motor.py")
+spec = importlib.util.spec_from_file_location("motor", MOTOR)
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+
+node = shutil.which("node")
+tem_pw = node and subprocess.run([node, "-e", "require('playwright')"], capture_output=True).returncode == 0
+if not tem_pw:
+    print("  (PULADO: node com playwright não instalado neste computador)")
+    sys.exit(0)
+
+# o erro que a página engolir (try/catch do 'puxa') vai para o console, e o teste vê
+m.PAINEL_HTML = m.PAINEL_HTML.replace("      falhas++;", "      falhas++; console.error('ERRO puxa: ' + e + ' ' + e.stack);", 1)
+
+d = tempfile.mkdtemp()
+SESSAO = [
+    (10, "Bom dia a todos. Declaro aberta a sessão ordinária do pleno."),
+    (60, "Processo número dois mil trezentos e quarenta e cinco barra dois mil e vinte e cinco, prestação de contas "
+         "anual de governo do município de Bacabal, exercício 2024."),
+    (90, "O Ministério Público de Contas opinou pela desaprovação das contas."),
+    (120, "Diante do exposto, voto propondo ao plenário emitir parecer prévio pela desaprovação das contas. "
+          "É como voto."),
+    (180, "Próximo processo. Processo 4517 de 2025, tomada de contas especial da Prefeitura de São José de Ribamar."),
+    (210, "Voto no sentido de julgar irregulares as contas, aplicando multa de 5 mil reais ao responsável. "
+          "É como voto."),
+    (260, "Considerando todos aprovados na forma relatada."),
+]
+
+# 1. live do TCE
+pauta = m.Pauta(os.path.join(d, "pauta.json"))
+pauta.definir(open(os.path.join(RAIZ, "testes", "pauta-exemplo.txt"), encoding="utf-8").read())
+rel = m.Relatorias(os.path.join(d, "filtros.json"))
+rel.adicionar_filtro("contas de governo desaprovadas")
+pal = m.Palavras(os.path.join(d, "palavras.json"))
+pal.adicionar("Bacabal")
+p1 = m.Painel("32ª Sessão Ordinária do Pleno", "https://www.youtube.com/watch?v=falso123", "falso123", "aovivo", "",
+              18911, pauta, rel, pal)
+u1 = p1.iniciar()
+
+
+def alimentar():
+    time.sleep(3)            # a página abre vazia ("aguardando o primeiro trecho")
+    for t, tx in SESSAO:
+        pars = [(t, tx)]
+        av = pauta.analisar(pars)
+        pars = m.com_marcas_pauta(pars, av) if av else pars
+        evf = rel.analisar(pars, av, pauta)
+        evp = pal.analisar(pars)
+        p1.adicionar(pars)
+        p1.alertar(av)
+        p1.alertar(evf)
+        p1.alertar([e for e in evp if not e["antigo"]])
+        p1.atualizar(transcrito=m.hms(t), atraso="00:00:20", gravando=True)
+        time.sleep(0.4)
+
+
+threading.Thread(target=alimentar, daemon=True).start()
+
+# 2 e 3. audiência pronta (perfil geral)
+linhas = [x.strip() for x in open(os.path.join(RAIZ, "testes", "audiencia.txt"), encoding="utf-8") if x.strip()]
+aud = [(k * 18.0, " ".join(linhas[k * 3:(k + 1) * 3])) for k in range(20)]
+pal2 = m.Palavras(os.path.join(d, "palavras2.json"))
+for x in ("licitação", "Joaquim Souza"):
+    pal2.adicionar(x)
+pal2.analisar(aud, silencioso=True)
+p2 = m.Painel("Audiência de instrução", "", "", "arquivo", "", 18912, None, None, pal2)
+u2 = p2.iniciar()
+p2.adicionar(aud)
+p2.definir_assuntos(m.assuntos(aud, fim=360))
+p2.atualizar(transcrito=m.hms(aud[-1][0]), pronto=True)
+
+r = subprocess.run([node, os.path.join(RAIZ, "testes", "navegador.js"), json.dumps({"live": u1, "audiencia": u2})],
+                   capture_output=True, text=True, timeout=180,
+                   env={**os.environ, "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"})
+print(r.stdout, end="")
+if r.stderr.strip():
+    print(r.stderr[-2000:])
+p1.encerrar(0)
+p2.encerrar(0)
+sys.exit(r.returncode)

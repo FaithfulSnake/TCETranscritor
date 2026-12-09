@@ -618,6 +618,84 @@ checar("apagar a palavra pelo painel tira a palavra e o aviso",
        st == 200 and not j["palavras"]["lista"] and not any(a.get("tipo") == "palavra" for a in j["alertas"]), corpo)
 painel.encerrar(espera=0)
 
+print("== assuntos: trechos em que se falou da mesma coisa (audiência, reunião)")
+import random as _rnd
+_rnd.seed(7)
+temas = [
+    ["A licitação da merenda escolar foi feita às pressas.", "O contrato da merenda foi assinado sem pesquisa de preço.",
+     "A empresa vencedora da licitação entregou a merenda atrasada.", "Os fiscais do contrato não conferiram a merenda."],
+    ["A testemunha viu o acidente na rodovia.", "O caminhão bateu na moto perto do posto da rodovia.",
+     "O motorista do caminhão fugiu depois do acidente.", "A ambulância demorou para chegar ao acidente na rodovia."],
+    ["O laudo médico mostra a fratura na perna.", "O médico do hospital fez a cirurgia na perna.",
+     "A perícia confirmou o laudo do hospital.", "A recuperação da fratura levou seis meses de fisioterapia."]]
+comum = ["Então, senhor, como o senhor disse, isso foi assim mesmo.", "Certo, entendi, pode continuar.",
+         "A defesa pergunta mais uma coisa."]
+aud, t = [], 0.0
+for tema in temas:
+    for _ in range(18):                     # 18 x 20 s = 6 min de cada assunto
+        aud.append((t, _rnd.choice(tema) + " " + _rnd.choice(comum)))
+        t += 20
+la = m.assuntos(aud)
+checar("audiência com 3 assuntos: acha os 3", len(la) == 3, [(a["h"], a["chaves"]) for a in la])
+if len(la) == 3:
+    checar("cada assunto começa perto de onde mudou de verdade (6 e 12 min, ±40 s)",
+           abs(la[1]["t"] - 360) <= 40 and abs(la[2]["t"] - 720) <= 40, [a["h"] for a in la])
+    checar("as palavras de cada assunto dizem do que se falou",
+           "merenda" in la[0]["chaves"][:3] and ({"rodovia", "acidente"} & set(la[1]["chaves"][:3]))
+           and ({"laudo", "fratura", "perna", "hospital"} & set(la[2]["chaves"][:3])), [a["chaves"] for a in la])
+    checar("um assunto termina onde começa o seguinte (sem buraco nem sobra)",
+           all(abs(x["fim"] - y["t"]) < 0.01 for x, y in zip(la, la[1:])) and la[0]["t"] == 0, la)
+    linhas = m.linhas_assuntos(la)
+    checar("lista no fim do TXT com início → fim", any(l.startswith("  A2 [00:0") and "→" in l for l in linhas), linhas)
+checar("fala curta (menos de 5 min) não é separada", m.assuntos(aud[:12]) == [])
+checar("texto vazio ou só marcas não quebra", m.assuntos([]) == [] and m.assuntos([(0, "")] * 30) == []
+       and m.assuntos([(k * 20, "[PAUTA: marca]") for k in range(40)]) == [])
+mesmo = [(k * 20.0, _rnd.choice(temas[0]) + " " + _rnd.choice(comum)) for k in range(40)]
+checar("um assunto só (13 min da mesma coisa) não é picado", len(m.assuntos(mesmo)) <= 1, m.assuntos(mesmo))
+
+
+class _A:
+    pass
+
+
+aa = _A()
+aa.perfil, aa.assuntos = "tce", "auto"
+q1 = m.quer_assuntos(aa)
+aa.perfil = "geral"
+q2 = m.quer_assuntos(aa)
+aa.perfil, aa.assuntos = "tce", "sim"
+q3 = m.quer_assuntos(aa)
+aa.perfil, aa.assuntos = "geral", "nao"
+q4 = m.quer_assuntos(aa)
+checar("assuntos: automático só no perfil geral; sim/nao mandam", (q1, q2, q3, q4) == (False, True, True, False),
+       (q1, q2, q3, q4))
+if real:
+    pr = m.paragrafos_txt(os.path.join(RAIZ, "transcricoes", real[0]))
+    t0 = time.time()
+    lr = m.assuntos(pr)
+    dt_ass = time.time() - t0
+    checar(f"sessão real de ~5 h separada rápido ({dt_ass:.2f} s)", dt_ass < 5)
+    inis = [x["t"] for x in rr.lista if x["_base"]]
+    cortes = [a["t"] for a in lr[1:]]
+    perto = sum(1 for c in cortes if any(abs(c - i) <= 90 for i in inis))
+    checar(f"sessão real: os cortes de assunto caem no início de processos ({perto}/{len(cortes)})",
+           len(cortes) >= 8 and perto >= 0.7 * len(cortes), [a["h"] for a in lr])
+    checar("sessão real: trechos em ordem, sem sobrepor", all(x["fim"] <= y["t"] + 0.01 and x["t"] < x["fim"]
+                                                           for x, y in zip(lr, lr[1:])))
+    porA = {a["h"]: a["chaves"] for a in lr}
+    checar("sessão real: o assunto dos catadores/resíduos aparece",
+           any({"resíduos", "catadores", "recicláveis"} & set(c) for c in porA.values()), porA)
+
+pa = m.Painel("Audiência", "", "", "arquivo", "", 18791, None, None, None)
+url = pa.iniciar()
+porta = int(url.rsplit(":", 1)[1].strip("/"))
+j0 = json.loads(pedir("GET", "/api?desde=0")[1])
+pa.definir_assuntos(la)
+j1 = json.loads(pedir("GET", "/api?desde=0")[1])
+checar("painel recebe os assuntos quando ficam prontos", "assuntos" not in j0 and len(j1.get("assuntos", [])) == len(la),
+       j1.get("assuntos"))
+pa.encerrar(espera=0)
+
 node = shutil.which("node")
 if node:
     # o realce da palavra no texto do painel (JavaScript) acha o mesmo que o motor

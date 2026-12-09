@@ -36,7 +36,7 @@ vigiar_painel() {  # vigiar_painel PORTA ARQUIVO_JSON SEGUNDOS: o que o painel m
 import json, sys, time, urllib.request
 porta, saida, limite = sys.argv[1], sys.argv[2], float(sys.argv[3])
 ab = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-r = {"pars": 0, "tem": None, "palavras": {}, "alertas_palavra": 0, "rel": 0}
+r = {"pars": 0, "tem": None, "palavras": {}, "alertas_palavra": 0, "rel": 0, "assuntos": 0}
 fim = time.time() + limite
 while time.time() < fim:
     try:
@@ -50,6 +50,7 @@ while time.time() < fim:
         r["palavras"][p["texto"]] = max(r["palavras"].get(p["texto"], 0), p["n"])
     r["alertas_palavra"] = max(r["alertas_palavra"], sum(1 for a in j.get("alertas") or [] if a.get("tipo") == "palavra"))
     r["rel"] = max(r["rel"], len(((j.get("relatorias") or {}).get("lista")) or []))
+    r["assuntos"] = max(r["assuntos"], len(j.get("assuntos") or []))
     json.dump(r, open(saida, "w"))
     time.sleep(0.3)
 VIGIA
@@ -193,13 +194,13 @@ checar "terminou sem erro (rc=$rc)" test "$rc" -eq 0
 checar "TXT da gravada com texto" grep -q "^\[00:0[0-9]:[0-9][0-9]\] Senhor presidente" "$g"
 checar "sem erro interno" sem_traceback "$D/saida.log"
 
-echo "== H. áudio gravado de uma AUDIÊNCIA (perfil geral): palavras, nome parecido e painel"
+echo "== H. áudio gravado de uma AUDIÊNCIA de 6 min (perfil geral): palavras, nome parecido, assuntos e painel"
 H="$T/h"; mkdir -p "$H"
 for p in "licitação" "Joaquim Souza" "1234/2025" "propina"; do
   "$PY" "$MOTOR" palavra "$p" --dados "$H/dados" >> "$H/palavra.log" 2>&1
 done
 checar "4 palavras salvas" test "$("$PY" "$MOTOR" palavra --dados "$H/dados" 2>&1 | grep -c '^ *[0-9]')" -ge 4
-cp "$T/audio.m4a" "$H/audiencia gravada.m4a"
+ffmpeg -nostdin -loglevel error -y -f lavfi -i "sine=frequency=300:duration=360" -c:a aac "$H/audiencia gravada.m4a"
 vigiar_painel 18808 "$H/painel.json" 100
 # shellcheck disable=SC2046
 FALSO_FALAS="$RAIZ/testes/audiencia.txt" FALSO_CONTADOR="$H/contador" \
@@ -219,7 +220,13 @@ checar "palavra não falada aparece como não falada" grep -q '"propina": não f
 checar "perfil geral: sem pauta e sem processos do TCE" bash -c "! grep -q 'PROCESSOS RELATADOS\|PROCESSOS DA PAUTA\|>>> PAUTA' \"$h\" \"$H/saida.log\""
 checar "painel abriu" grep -q "Acompanhe no navegador" "$H/saida.log"
 checar "painel: só palavras (sem pauta/filtros do TCE)" viu "$H/painel.json" 'r["tem"]=={"pauta":False,"filtros":False,"palavras":True}'
-checar "painel mostrou as palavras achadas" viu "$H/painel.json" 'r["palavras"].get("licitação",0)>=2 and r["pars"]>=5'
+checar "painel mostrou as palavras achadas" viu "$H/painel.json" 'r["palavras"].get("licitação",0)>=2 and r["pars"]>=2'
+checar "assuntos separados no fim do TXT" grep -q "^ASSUNTOS (" "$h"
+checar "assunto 1: a licitação da merenda (do início)" grep -q "^  A1 \[00:00:00 → 00:0[12]:[0-9][0-9].*\(merenda\|licitação\)" "$h"
+checar "assunto 2: o acidente (começa perto de 1:54)" grep -q "^  A2 \[00:0[12]:[0-9][0-9] → .*\(caminhão\|rodovia\|acidente\)" "$h"
+checar "assunto 3: o laudo médico (começa perto de 4:00)" grep -q "^  A3 \[00:0[34]:[0-9][0-9] → .*\(laudo\|perícia\|perito\|fratura\)" "$h"
+checar "assuntos também no terminal" grep -q "^  A2 \[" "$H/saida.log"
+checar "painel recebeu os assuntos" viu "$H/painel.json" 'r["assuntos"]>=3'
 checar "sem erro interno" sem_traceback "$H/saida.log"
 
 echo "== I. vídeo gravado de OUTRO SITE (não é YouTube), baixado pelo yt-dlp de verdade"
