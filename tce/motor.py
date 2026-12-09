@@ -1847,6 +1847,1041 @@ def cmd_pauta(a) -> int:
 
 
 # ----------------------------------------------------------------------------
+# relatorias: o que foi decidido em cada processo relatado, e filtros do usuário
+# ----------------------------------------------------------------------------
+# No TCE-MA cada relator lê os seus processos ("Processo 3858 de 2025, prestação de
+# contas anual de governo, município de ...") e diz o voto ("voto propondo ao plenário
+# emitir parecer prévio pela desaprovação..."); o presidente depois aprova o lote
+# ("considerando todos aprovados na forma relatada"). Então o resultado é o voto do
+# relator. O parecer do Ministério Público e da unidade técnica contam só como indício.
+
+NATUREZAS = {
+    "contas_governo": "Contas de governo",
+    "contas_gestao": "Contas de gestão",
+    "tomada_contas": "Tomada de contas especial",
+    "representacao": "Representação",
+    "denuncia": "Denúncia",
+    "recurso": "Recurso",
+    "embargos": "Embargos de declaração",
+    "auditoria": "Auditoria/fiscalização",
+    "consulta": "Consulta",
+    "pessoal": "Admissão/aposentadoria/pensão",
+    "gestao_fiscal": "Gestão fiscal",
+}
+_NATUREZA_RE = [(k, re.compile(p)) for k, p in (
+    # o Whisper escreve "conta no áudio de governo", "conta no ar de governo" etc.
+    ("contas_governo", r"\bcontas?\W+(?:\w+\W+){0,2}?de governo\b|\bcontas?\W+(?:\w+\W+){0,2}?do "
+                       r"(?:prefeito|governador)\b"),
+    ("contas_gestao", r"\bcontas?\W+(?:\w+\W+){0,3}?de gest(?:ores|ao|or)\b|\bcontas? (?:anua(?:l|is) )?(?:dos|de) "
+                      r"ordenadores"),
+    ("tomada_contas", r"\btomadas? de contas?\b"),
+    ("representacao", r"\brepresentac(?:ao|oes)\b"),
+    ("denuncia", r"\bdenuncia\b"),
+    ("recurso", r"\brecursos? (?:de |do )?(?:reconsideracao|revisao|ordinario)|\bpedido de reconsideracao|"
+                r"\breconsideracao\b"),
+    ("embargos", r"\bembargos?\b"),
+    ("auditoria", r"\bauditorias?\b|\bfiscalizac(?:ao|oes) ordenad|\blevantamento\b|\binspec(?:ao|oes)\b|"
+                  r"\bmonitoramento\b"),
+    ("consulta", r"\bconsulta\b"),
+    ("pessoal", r"\baposentadorias?\b|\bpens(?:ao|oes)\b|\badmiss(?:ao|oes)\b|\batos? de pessoal\b"),
+    ("gestao_fiscal", r"\bgestao fiscal\b|\brgf\b"),
+)]
+_NATUREZA_QUALQUER = re.compile("|".join(rx.pattern for _, rx in _NATUREZA_RE))
+# o que o relator costuma dizer logo depois do número, quando começa um processo
+_DEPOIS_DO_INICIO = re.compile(r"\bprest\w* de contas?\b|\bcamara municipal\b|\bprefeitura\b|\bmunicipio de\b|"
+                               r"\bexercicio\b|\bresponsave(?:l|is)\b|\btrata(?:-se)?\b|\bcuida-se\b|"
+                               r"\binteressad[oa]\b|\bde relatoria\b")
+
+ENTES = {"camara": "Câmara Municipal", "prefeitura": "Prefeitura/Município", "estado": "Órgão do Estado",
+         "fundo": "Fundo", "previdencia": "Previdência"}
+_ENTE_RE = [(k, re.compile(p)) for k, p in (
+    ("camara", r"\bcamara (?:municipal|de vereadores)\b|\bpresidente da camara\b|\bcamara de (?!contas)[a-z]"),
+    ("fundo", r"\bfundo (?:municipal|estadual)\b"),
+    ("previdencia", r"\binstituto (?:municipal )?de previdencia|\bregime proprio de previdencia"),
+    ("estado", r"\bsecretaria (?:de estado|estadual)|\bgoverno do estado\b|\bassembleia legislativa\b|"
+               r"\bsecretari[oa] de estado\b|\bpoder executivo estadual"),
+    ("prefeitura", r"\bprefeitura\b|\bprefeit[oa]s?\b|\bmunicipio de\b|\bpoder executivo municipal"),
+)]
+
+RESULTADOS = {
+    "aprovacao": "Aprovação", "aprovacao_ressalvas": "Aprovação com ressalvas", "desaprovacao": "Desaprovação",
+    "regular": "Regular", "regular_ressalvas": "Regular com ressalvas", "irregular": "Irregular",
+    "procedente": "Procedente", "parcialmente_procedente": "Parcialmente procedente",
+    "improcedente": "Improcedente",
+    "provimento": "Recurso provido", "provimento_parcial": "Provimento parcial",
+    "nao_provimento": "Recurso não provido",
+    "vista": "Pedido de vista", "retirado": "Retirado de pauta",
+    "conversao_tce": "Convertido em tomada de contas especial", "arquivamento": "Arquivamento",
+}
+_FAMILIA = {"aprovacao": "governo", "aprovacao_ressalvas": "governo", "desaprovacao": "governo",
+            "regular": "gestao", "regular_ressalvas": "gestao", "irregular": "gestao",
+            "procedente": "procedencia", "parcialmente_procedente": "procedencia", "improcedente": "procedencia",
+            "provimento": "provimento", "provimento_parcial": "provimento", "nao_provimento": "provimento"}
+_TOM = {"desaprovacao": "ruim", "irregular": "ruim", "procedente": "ruim", "parcialmente_procedente": "ruim",
+        "aprovacao": "bom", "regular": "bom", "improcedente": "bom",
+        "aprovacao_ressalvas": "ressalva", "regular_ressalvas": "ressalva"}
+# a família de resultado que interessa para cada tipo de processo
+_FAMILIA_DA_NATUREZA = {"contas_governo": "governo", "contas_gestao": "gestao", "tomada_contas": "gestao",
+                        "representacao": "procedencia", "denuncia": "procedencia", "recurso": "provimento",
+                        "embargos": "provimento"}
+
+_RESSALVA = re.compile(r"[ ,]*(?:\w+[ ,]+){0,3}?(?:com|c/) (?:a |as )?(?:res+al\w*|resal\w*|salv\w*)")
+_APROV_RE = re.compile(r"\b(desaprova\w*|reprova(?:cao|r|d[ao]s?)|rejeic\w*|aprova(?:cao|coes|r|d[ao]s?))\b")
+_REGULAR_RE = re.compile(r"\b(?:julg\w*|consider\w*|declar\w*|pelas?|pelos?)(?:-?\s*(?:as|la|las|lo|los)\b)?\s+"
+                         r"(?:\w+\s+){0,2}?(irregular|e regular|regular)(es|idade)?\b")
+_PROCED_RE = re.compile(r"\b(parcialmente\s+)?(im)?procedente(s)?\b(\s+em\s+parte)?|\b(im)?procedencia\b(\s+parcial)?")
+_PROVIM_RE = re.compile(r"\b(im|des|a)?provimento\b")
+_VISTA_RE = re.compile(r"\b(?:peco|pedir|pediu|pedido de|pede|requer\w*|solicit\w*|concedo|conceder|concedida)\s+"
+                       r"(?:a\s+|o\s+|um\s+|uma\s+)?vistas?\b(?!\s+(?:a|ao|aos|as)\b)")
+_RETIRADA_RE = re.compile(r"\bretir(?:ad[ao]s?|ar|o|amos|ada|e)\s+(?:de\s+|da\s+)pauta\b|\bretirada (?:de|da) pauta\b")
+_CONVERSAO_RE = re.compile(r"\bconver(?:ter|ta|te|tendo|sao|tido|tida|to)\b[^.]{0,80}?\btomadas? de contas?")
+_ARQUIVA_RE = re.compile(r"\barquivamento\b|\barquivar\b|\barquive-se\b")
+_MULTA_RE = re.compile(r"\b(?:aplicar|aplico|aplicando|aplicacao de|imputar|imputacao de|cominar|cominacao de|"
+                       r"com)\s+(?:\w+\s+){0,4}?multas?\b|\bmultas? (?:individua\w+ )?(?:no valor|de r\$|no montante)")
+_DEBITO_RE = re.compile(r"\bimput\w*\s+(?:de\s+|do\s+|o\s+)?debito|\bcondenar\b[^.]{0,80}?\bdebito|"
+                        r"\bdebito (?:no valor|de r\$|historico|atualizado)|\bressarcimento\b|\brestituir\b")
+_PROCLAMACAO_RE = re.compile(r"\bconsideran?do\s+(?:todos\s+)?(?:os\s+)?(?:processos\s+)?(?:relatados\s+)?"
+                             r"(?:por\s+\S+\s+(?:\S+\s+)?)?aprovad|\bconsidero (?:todos )?(?:os processos )?aprovad|"
+                             r"\bdeclaro aprovad|\bproclam\w* o resultado|\bdeclaro encerrada")
+
+_CTX = [(k, re.compile(p)) for k, p in (
+    ("relator", r"\bvot(?:o|a|ando|amos|ei)\b|\bpropon\w*|\bpropondo\b|\bdecid[ae]\b|\bdecidir\b|"
+                r"\bsentido (?:deste|desse|do) tribunal|\bemitir\b|\bacompanho\b|\bacompanhando\b|\bconcluo\b|"
+                r"\bdivirjo\b|\bdivergindo\b|\bacolhendo\b|\bacolho\b|\bmanifesto minha\b|\bdispositivo\b"),
+    ("mp", r"\bministerio publico\b|\bparecer ministerial\b|\bprocurador\w*|\bparquet\b|\bmpc\b|\bopin\w+|"
+           r"\bmanifestou\b|\bmanifestou-se\b"),
+    ("ut", r"\bunidade tecnica\b|\brelatorio (?:de instrucao|conclusivo|tecnico)|\binstrucao\b|\bcorpo tecnico\b|"
+           r"\bpropos\b|\bsugeriu\b|\bsugestao\b|\bnucleo\b"),
+    ("defesa", r"\bdefesa\b|\badvogad\w*|\brequer\w*|\bpede\b|\bpedimos\b|\bpeco\b|\bpleite\w*|\bmemoriais\b|"
+               r"\bsustentac\w*|\bexcelencias\b|\balega\w*"),
+    ("passado", r"\bdecidiu\b|\bproferiu\b|\bjulgou\b|\bjulgaram\b|\bforam\b|\bfoi\b|\brecorrid[ao]\b|"
+                r"\bacordao\b|\bpltce\b|\bhavia\b|\banteriormente\b|\bja apreciou\b"),
+)]
+_PESO_CTX = {"relator": 3, "neutro": 2, "mp": 1, "ut": 1, "defesa": 0, "passado": 0}
+_FONTE_CTX = {"relator": "voto do relator", "neutro": "fala na sessão", "mp": "parecer do Ministério Público",
+              "ut": "unidade técnica", "defesa": "defesa", "passado": "decisão anterior"}
+
+
+def _peso_contexto(base: str, s: int, e: int) -> tuple[int, str]:
+    """Quem disse? O voto do relator vale 3; fala sem pista 2; MP/unidade técnica 1;
+    defesa ou decisão anterior (recurso) 0. Olha a pista mais perto antes do trecho."""
+    if re.search(r"\b(?:e|eh) (?:como|o meu|o nosso|o) voto\b|\bcomo voto\b", base[e:e + 70]):
+        return 3, "relator"
+    if re.match(r"julgou|julgaram|decidiu", base[s:s + 9]):
+        return 0, "passado"
+    antes = base[max(0, s - 200):s]
+    melhor, classe = -1, "neutro"
+    for k, rx in _CTX:
+        fim = -1
+        for m in rx.finditer(antes):
+            fim = m.end()
+        if fim > melhor:
+            melhor, classe = fim, k
+    return _PESO_CTX[classe], classe
+
+
+def _decisoes(base: str) -> list[dict]:
+    """Trechos de decisão no texto (já sem acento), com o peso de quem falou."""
+    out = []
+
+    def add(tag, s, e):
+        peso, classe = _peso_contexto(base, s, e)
+        out.append({"tag": tag, "peso": peso, "classe": classe, "pos": s, "fim": e})
+
+    for m in _APROV_RE.finditer(base):
+        s, e, palavra = m.start(), m.end(), m.group(1)
+        antes, depois = base[max(0, s - 45):s], base[e:e + 50]
+        if palavra.startswith("rejei") and not re.match(r"\s+(?:d?as|de)\s+contas", depois):
+            continue
+        if palavra.startswith("aprovad") and re.search(
+                r"\b(?:considero|considerando|consideramos|declaro|proclam\w*|todos|foi|foram|sendo|seja|sejam)\b"
+                r"[^.]{0,40}$", antes):
+            continue      # "considerando todos aprovados" é a votação, não o resultado das contas
+        if not (re.search(r"(?:\bpelas?|\bpelos?|\bpor|\bsua|\ba|\bda|\bde|\bparecer (?:previo|breve)|\bemitir|\bvoto|"
+                          r"\bvotar|\bopin\w+)\s*,?\s*$", antes)
+                or re.match(r"[ ,]*(?:\w+[ ,]+){0,4}?(?:d?as|de|nas) (?:presentes |referidas |suas )?contas", depois)
+                or re.search(r"\bcontas\s+(?:\w+\s+){0,3}$", antes)):
+            continue
+        if palavra.startswith(("desaprov", "reprov", "rejei")):
+            add("desaprovacao", s, e)
+        else:
+            add("aprovacao_ressalvas" if _RESSALVA.match(depois) else "aprovacao", s, e)
+    for m in _REGULAR_RE.finditer(base):
+        s, e = m.start(), m.end()
+        depois = base[e:e + 50]
+        if m.group(2) == "idade" and not re.match(r"\s+(?:d?as|da|com)\b", depois):
+            continue      # "responsável pela irregularidade apontada" não é o julgamento
+        if m.group(1) in ("irregular", "e regular"):     # o Whisper ouve "julgar irregular" como "julgar e regular"
+            add("irregular", s, e)
+        else:
+            add("regular_ressalvas" if _RESSALVA.match(depois) else "regular", s, e)
+    for m in _PROCED_RE.finditer(base):
+        s, e = m.start(), m.end()
+        antes, depois = base[max(0, s - 40):s], base[e:e + 30]
+        if not (re.search(r"(?:\bconsider\w*(?:-?\s*(?:a|la|o|lo))?|\bjulg\w*(?:-?\s*(?:a|la|o|lo))?|\bdeclar\w*|"
+                          r"\bpela|\bpelo|\bsua|\bmerito|\bseja|\bsejam|\bopin\w+)\s*,?\s*$", antes)
+                or re.match(r"\s+(?:a|o)\s+(?:representacao|denuncia|pedido)", depois)):
+            continue
+        parcial = bool(m.group(1) or m.group(4) or m.group(6))
+        if m.group(2) or m.group(5):
+            add("improcedente", s, e)
+        else:
+            add("parcialmente_procedente" if parcial else "procedente", s, e)
+    for m in _PROVIM_RE.finditer(base):
+        s, e = m.start(), m.end()
+        negado = m.group(1) in ("im", "des") or re.search(
+            r"\b(?:negar|nego|negou|negando|negado|nao|sem)\s+(?:o\s+|lhe\s+|dar\s+|de\s+)?$", base[max(0, s - 20):s])
+        if negado:
+            add("nao_provimento", s, e)
+        else:
+            add("provimento_parcial" if "parcial" in base[max(0, s - 14):e + 14] else "provimento", s, e)
+    for rx, tag in ((_VISTA_RE, "vista"), (_RETIRADA_RE, "retirado")):
+        for m in rx.finditer(base):      # vale quem quer que peça (conselheiro ou procurador)
+            out.append({"tag": tag, "peso": 3, "classe": "neutro", "pos": m.start(), "fim": m.end()})
+    for rx, tag in ((_CONVERSAO_RE, "conversao_tce"), (_ARQUIVA_RE, "arquivamento")):
+        for m in rx.finditer(base):
+            add(tag, m.start(), m.end())
+    for rx, tag in ((_MULTA_RE, "multa"), (_DEBITO_RE, "debito")):
+        for m in rx.finditer(base):
+            if re.search(r"\b(?:afastar|afasto|afastando|excluir|excluindo|sem|nao|cancelar)\s+(?:a\s+|de\s+|o\s+)?"
+                         r"(?:aplicacao de\s+)?$", base[max(0, m.start() - 25):m.start()]):
+                continue
+            add(tag, m.start(), m.end())
+    out.sort(key=lambda d: d["pos"])
+    return out
+
+
+_MUNICIPIO_RE = re.compile(
+    r"(?:[Mm]unic[íi]pio|[Pp]refeitura|C[âa]mara)(?:\s+[Mm]unicipal)?(?:\s+de\s+[Vv]ereadores)?(?:\s+(?:de|do|da))?\s+"
+    r"(?:(?:de\s+|do\s+)?[Mm]unic[íi]pio\s+(?:de|do|da)\s+)?"
+    r"([A-ZÁÂÃÉÊÍÓÔÕÚÇ][\wÀ-ÿ'’-]+(?:\s+(?:d[aeo]s?\s+)?[A-ZÁÂÃÉÊÍÓÔÕÚÇ][\wÀ-ÿ'’-]+){0,3})")
+_NAO_MUNICIPIO = {"responsavel", "responsaveis", "exercicio", "relator", "relatora", "interessado", "prefeito",
+                  "prefeita", "presidente", "senhor", "senhora", "sr", "sra", "dr", "dra", "municipal", "estado",
+                  "processo", "contas", "conta"}
+_EXERCICIO_RE = re.compile(r"\b(?:exercicios?|ex-? ?financ\w*)\s+(?:financeiros?\s+)?(?:de\s+|do\s+ano\s+de\s+)?"
+                           r"((?:19|20)\d\d)\b|\bcontas[^.]{0,50}?\bde ((?:19|20)\d\d)\b")
+
+
+def _municipio(texto: str) -> str:
+    for m in _MUNICIPIO_RE.finditer(texto):
+        palavras = []
+        for p in m.group(1).split():
+            if sem_acento(p).strip(".,") in _NAO_MUNICIPIO:
+                break
+            palavras.append(p)
+        while palavras and sem_acento(palavras[-1]) in _PARTICULAS:
+            palavras.pop()
+        if palavras:
+            return " ".join(palavras).strip(" .,;'’-")
+    return ""
+
+
+def _ler_numeros(norm: str, i: int) -> list[tuple[str, str, int]]:
+    """Números de processo logo depois de 'processo(s)': '3858 de 2025', '2665-2025',
+    '3.3.13.2025' (o Whisper põe pontos no meio), listas '88.54 de 2018, 3.000 de 2022 e ...'.
+    Devolve [(número, ano, onde acaba)]."""
+    s = norm[i:i + 220]
+    m = re.match(r"[\s,]*(?:(?:seguinte|proximo|em pauta|em julgamento)\s+)?(?:(?:e o de|e o|o de|e de|de|e|o)\s+)?"
+                 r"(?:n[º°o]\.?\s*|numero\s+|num\.\s*|n\.\s*)?[:,]?\s*", s)
+    j = m.end() if m else 0
+    out = []
+    while len(out) < 12:
+        m = re.match(r"(\d{1,2} \d{2}(?=\s*,?\s*(?:barra|/)\s*\d)|\d+(?:[.\-/]\d+)*)"   # '78 91 barra 25'
+                     r"(?:(?:\s*,?\s*(?:de|do ano de|barra|/|-)\s*|\s*,\s*)((?:19|20)\d\d)\b"
+                     r"|\s*,?\s*(?:barra|/)\s*(\d\d)\b(?!\s*(?:mil|reais|por cento|%)))?", s[j:])
+        if not m:
+            break
+        grupos = [g for g in re.split(r"[.\-/ ]", m.group(1)) if g]
+        ano = m.group(2) or ""
+        if m.group(3) and 10 <= int(m.group(3)) <= time.localtime().tm_year % 100 + 1:
+            ano = "20" + m.group(3)              # 'barra vinte e cinco'
+        elif m.group(3):
+            m = re.match(r"\d+(?:[.\-/]\d+)*", s[j:])
+            grupos = [g for g in re.split(r"[.\-/]", m.group(0)) if g]
+        if not ano:
+            k = next((k for k in range(1, len(grupos)) if re.fullmatch(r"(?:19|20)\d\d", grupos[k])), None)
+            if k is not None:          # '3407-2025-2024': o primeiro ano depois do número
+                ano, grupos = grupos[k], grupos[:k]
+            elif len(grupos) > 1 and len(grupos[-1]) == 2 and len("".join(grupos[:-1])) >= 3 \
+                    and 10 <= int(grupos[-1]) <= time.localtime().tm_year % 100 + 1:
+                ano, grupos = "20" + grupos[-1], grupos[:-1]      # '3278-25'
+        num = numero_limpo("".join(grupos))
+        out.append((num, ano, i + j + m.end()))
+        j += m.end()
+        sep = re.match(r"\s*(?:,|e)\s*(?:o\s+|os\s+)?(?=\d)", s[j:])
+        if not sep:
+            break
+        j += sep.end()
+    return out
+
+
+_NAO_INICIO_FORTE = re.compile(r"\b(?:apens\w*|no|nos|referente\w*|conforme|vinculad\w*|juntad\w*|anex\w*|"
+                               r"relativ\w*|relacao|acompanhamento)(?:\s+(?:ao|aos|a|o))?\s*$|"
+                               # "ao processo" só abre um processo novo depois de "passamos/vamos agora"
+                               r"(?<!passamos )(?<!passo )(?<!vamos )(?<!agora )(?<!seguimos )(?<!partimos )"
+                               r"(?<!chamo )(?<!chamamos )(?<!seguida )(?<!proximo )\baos?\s*$")
+_NAO_INICIO_FRACO = re.compile(r"\b(?:do|dos|mesmo|outro|outros|neste|nesse|deste|desse|esse|este|cujo|e|"
+                               r"citado|mencionado|o seu|um)\s*$")
+
+
+def _item_da_pauta(num: str, ano: str, itens) -> dict | None:
+    for it in itens or ():
+        if it["num"] == num and (not ano or not it.get("ano") or it["ano"] == ano):
+            return it
+    if len(num) >= 4:
+        for it in itens or ():
+            if len(it["num"]) >= 4 and ano and it.get("ano") == ano and _parecido(num, it["num"]):
+                return it
+    return None
+
+
+# ---- filtros escritos pelo usuário ("contas de governo desaprovadas") ----
+
+_FILTRO_RESULTADOS = [(re.compile(p), set(tags)) for p, tags in (
+    (r"\b(?:desaprova\w*|reprova\w*|rejeitad\w*|rejeic\w*)", ("desaprovacao",)),
+    (r"\baprova(?:d[ao]s?|cao|coes)\b\s+(?:\w+\s+){0,2}?com ressalv\w*", ("aprovacao_ressalvas",)),
+    (r"\baprova(?:d[ao]s?|cao|coes)\b\s+sem ressalv\w*", ("aprovacao",)),
+    (r"\baprova(?:d[ao]s?|cao|coes)\b", ("aprovacao", "aprovacao_ressalvas")),
+    (r"\birregular\w*", ("irregular",)),
+    (r"\bregular(?:es|idade)?\b\s+(?:\w+\s+){0,2}?com ressalv\w*", ("regular_ressalvas",)),
+    (r"\bregular(?:es|idade)?\b\s+sem ressalv\w*", ("regular",)),
+    (r"\bregular(?:es|idade)?\b", ("regular", "regular_ressalvas")),
+    (r"\bparcialmente procedente\w*|\bprocedencia parcial", ("parcialmente_procedente",)),
+    (r"\bimprocedente\w*|\bimprocedencia\b", ("improcedente",)),
+    (r"\bprocedente\w*|\bprocedencia\b", ("procedente", "parcialmente_procedente")),
+    (r"\b(?:nao provid\w*|negad\w* provimento|negar provimento|improvid\w*|desprovid\w*|improvimento|"
+     r"desprovimento|sem provimento)", ("nao_provimento",)),
+    (r"\bprovimento parcial|\bparcialmente provid\w*", ("provimento_parcial",)),
+    (r"\bprovid[oa]s?\b|\bprovimento\b", ("provimento", "provimento_parcial")),
+    (r"\bvistas?\b", ("vista",)),
+    (r"\bretirad\w*|\badiad\w*", ("retirado",)),
+    (r"\bconvertid\w*|\bconversao\b", ("conversao_tce",)),
+    (r"\barquivad\w*|\barquivamento\b", ("arquivamento",)),
+    (r"\bcom ressalv\w*|\bressalv\w*", ("aprovacao_ressalvas", "regular_ressalvas")),
+)]
+_FILTRO_NATUREZAS = [(re.compile(p), k) for p, k in (
+    (r"\bgestao fiscal\b", "gestao_fiscal"),
+    (r"\bgoverno\b|\bparecer previo\b", "contas_governo"),
+    (r"\bgest(?:ao|ores|or)\b|\bordenador\w*", "contas_gestao"),
+    (r"\btomadas? de contas?\b|\btce especial\b", "tomada_contas"),
+    (r"\brepresenta\w*", "representacao"),
+    (r"\bdenuncia\w*", "denuncia"),
+    (r"\brecurs\w*|\breconsidera\w*", "recurso"),
+    (r"\bembargo\w*", "embargos"),
+    (r"\bauditori\w*|\bfiscaliza\w*|\blevantamento\b", "auditoria"),
+    (r"\bconsultas?\b", "consulta"),
+    (r"\baposentadori\w*|\bpens(?:ao|oes)\b|\badmiss(?:ao|oes)\b|\bpessoal\b", "pessoal"),
+)]
+_FILTRO_ENTES = [(re.compile(p), k) for p, k in (
+    (r"\bcamaras?\b|\bvereador\w*|\blegislativo municipal\b", "camara"),
+    (r"\bprefeituras?\b|\bprefeit[oa]s?\b|\bexecutivo municipal\b", "prefeitura"),
+    (r"\bestad(?:o|ual|uais)\b|\bsecretarias? de estado\b|\bassembleia\b", "estado"),
+    (r"\bfundos?\b", "fundo"),
+    (r"\bprevidencia\w*|\binstitutos?\b", "previdencia"),
+)]
+_FILTRO_VAZIAS = set("""a o as os e ou de da do das dos que com sem para pra por pelo pela pelos pelas me mim eu
+quero queria gostaria ver veja vejo mostra mostre mostrar listar lista liste identifique identificar identifica
+procure procurar procura encontre encontrar achar ache busque buscar busca quais qual quando onde todos todas
+todo toda processo processos contas conta anual anuais prestacao prestacoes municipal municipais municipio
+municipios sessao sessoes durante hoje foram foi forem sejam seja sendo ser julgado julgada julgados julgadas
+julgamento julgamentos relatado relatada relatados relatadas relatoria relatorias caso casos tipo tipos categoria
+categorias se nesta nessa desta dessa na no nas nos em um uma uns umas tribunal tce plenario pleno aqui ai la
+isso isto esse essa esses essas este esta estes estas tambem ainda so apenas favor porfavor tenham tiveram tiver
+teve tem ter houve resultado resultados decisao decisoes voto votos relator relatores sobre acerca exercicio ano
+ressalva ressalvas nas anuais pediram pediu pedido pedidos pedir pede pedem pedindo pauta especial especiais
+ficaram ficou receberam recebeu deram julgou julgaram votou votaram relatou relataram aconteceu aconteceram
+saber listagem mande manda mandar informe informar diga dizer tenha voce voces gente cada""".split())
+
+
+def interpretar_filtro(texto: str) -> dict:
+    """'contas anuais de governo desaprovadas' -> natureza contas_governo, resultado desaprovação.
+    Palavras que sobram (ex.: um município) precisam aparecer no texto do processo."""
+    q = " " + re.sub(r"[^\w/ ]+", " ", sem_acento(texto)) + " "
+    f = {"texto": re.sub(r"\s+", " ", texto or "").strip()[:200], "naturezas": [], "entes": [],
+         "resultados": [], "multa": False, "debito": False, "exercicio": "", "num": "", "ano": "",
+         "palavras": []}
+
+    def tira(m):
+        return " " * (m.end() - m.start())
+
+    m = re.search(r"\b(\d{1,3}(?:\.\d{3})+|\d{2,7})\s*/\s*((?:19|20)\d\d)\b", q)
+    if m:
+        f["num"], f["ano"] = numero_limpo(m.group(1)), m.group(2)
+        q = q[:m.start()] + tira(m) + q[m.end():]
+    m = re.search(r"\b(?:exercicio|ano)s?\s+(?:de\s+)?((?:19|20)\d\d)\b", q) or re.search(r"\b((?:19|20)\d\d)\b", q)
+    if m:
+        f["exercicio"] = m.group(1)
+        q = q[:m.start()] + tira(m) + q[m.end():]
+    resultados: set[str] = set()
+    for rx, tags in _FILTRO_RESULTADOS:
+        for m in list(rx.finditer(q)):
+            resultados |= tags
+        q = rx.sub(tira, q)
+    for rx, k in _FILTRO_NATUREZAS:
+        if rx.search(q) and k not in f["naturezas"]:
+            f["naturezas"].append(k)
+        q = rx.sub(tira, q)
+    for rx, k in _FILTRO_ENTES:
+        if rx.search(q) and k not in f["entes"]:
+            f["entes"].append(k)
+        q = rx.sub(tira, q)
+    if re.search(r"\bmulta\w*", q):
+        f["multa"] = True
+        q = re.sub(r"\bmulta\w*", tira, q)
+    if re.search(r"\bdebito\w*|\bressarci\w*|\bdevolu\w*|\bimputa\w*", q):
+        f["debito"] = True
+        q = re.sub(r"\bdebito\w*|\bressarci\w*|\bdevolu\w*|\bimputa\w*", tira, q)
+    f["resultados"] = sorted(resultados)
+    f["palavras"] = [p for p in q.split() if len(p) >= 4 and p not in _FILTRO_VAZIAS and not p.isdigit()][:6]
+    f["id"] = hashlib.sha1(json.dumps([f[k] for k in ("naturezas", "entes", "resultados", "multa", "debito",
+                                                      "exercicio", "num", "palavras")]).encode()).hexdigest()[:8]
+    return f
+
+
+def filtro_vazio(f: dict) -> bool:
+    return not any(f.get(k) for k in ("naturezas", "entes", "resultados", "multa", "debito", "exercicio", "num",
+                                      "palavras"))
+
+
+def descrever_filtro(f: dict) -> str:
+    partes = []
+    if f.get("num"):
+        partes.append(f"processo {f['num']}/{f['ano']}")
+    if f.get("naturezas"):
+        partes.append(" ou ".join(NATUREZAS[k] for k in f["naturezas"]))
+    if f.get("entes"):
+        partes.append(" ou ".join(ENTES[k] for k in f["entes"]))
+    if f.get("exercicio"):
+        partes.append(f"exercício {f['exercicio']}")
+    if f.get("resultados"):
+        partes.append("resultado: " + " ou ".join(RESULTADOS[k] for k in f["resultados"]))
+    if f.get("multa"):
+        partes.append("com multa")
+    if f.get("debito"):
+        partes.append("com débito")
+    if f.get("palavras"):
+        partes.append("citando " + ", ".join(f'"{p}"' for p in f["palavras"]))
+    return " · ".join(partes) or "(nada reconhecido)"
+
+
+def arquivo_filtros(dados: str) -> str:
+    return os.path.join(dados, "filtros.json")
+
+
+class Filtros:
+    """Os filtros salvos (dados/filtros.json); valem para todas as transcrições."""
+
+    def __init__(self, arquivo: str):
+        self.arquivo = arquivo
+        self.lista: list[dict] = []
+        self.temporarios: list[dict] = []     # 'tce relatorias --filtro': só nesta execução
+        self._mtime = 0.0
+        self._carregar()
+
+    def _carregar(self) -> None:
+        dados = ler_json(self.arquivo, None) if self.arquivo else None
+        lista = dados.get("filtros") if isinstance(dados, dict) else None
+        self.lista = []
+        for f in lista or []:
+            if isinstance(f, dict) and f.get("texto"):
+                novo = interpretar_filtro(f["texto"])     # reinterpreta: melhorias valem para os salvos
+                if not filtro_vazio(novo):
+                    self.lista.append(novo)
+        try:
+            self._mtime = os.path.getmtime(self.arquivo) if self.arquivo else 0.0
+        except OSError:
+            self._mtime = 0.0
+
+    def recarregar_se_mudou(self) -> bool:
+        try:
+            mtime = os.path.getmtime(self.arquivo) if self.arquivo else 0.0
+        except OSError:
+            mtime = 0.0
+        if mtime == self._mtime:
+            return False
+        antes = [f["id"] for f in self.lista]
+        self._carregar()
+        return [f["id"] for f in self.lista] != antes
+
+    def todos(self) -> list[dict]:
+        return self.lista + [f for f in self.temporarios if f["id"] not in {x["id"] for x in self.lista}]
+
+    def _salvar(self) -> None:
+        if not self.arquivo:
+            return
+        os.makedirs(os.path.dirname(os.path.abspath(self.arquivo)), exist_ok=True)
+        salvar_json(self.arquivo, {"filtros": [{"texto": f["texto"]} for f in self.lista]})
+        self._mtime = os.path.getmtime(self.arquivo)
+
+    def adicionar(self, texto: str, salvar: bool = True) -> dict | None:
+        f = interpretar_filtro(texto)
+        if filtro_vazio(f):
+            return None
+        destino = self.lista if salvar else self.temporarios
+        if not any(x["id"] == f["id"] for x in destino):
+            destino.append(f)
+            if salvar:
+                self._salvar()
+        return f
+
+    def remover(self, chave: str) -> int:
+        """Remove pelo id, pela posição (1, 2...) ou 'tudo'. Devolve quantos saíram."""
+        antes = len(self.lista)
+        if chave in ("tudo", "todos", "all", "*"):
+            self.lista = []
+        elif chave.isdigit() and 1 <= int(chave) <= len(self.lista):
+            del self.lista[int(chave) - 1]
+        else:
+            self.lista = [f for f in self.lista if f["id"] != chave]
+        if len(self.lista) != antes:
+            self._salvar()
+        return antes - len(self.lista)
+
+
+def _nivel_filtro(f: dict, r: dict) -> int:
+    """0 = não bate; 1 = começou um processo do tipo pedido (falta o voto); 2 = bate só pelo
+    parecer do MP/unidade técnica (indício); 3 = bate pelo voto/fala da sessão."""
+    for sit in ("retirado", "vista"):
+        if r.get("situacao") == sit and f["resultados"] and sit not in f["resultados"]:
+            return 0
+    if f.get("num") and not (r["num"] == f["num"] and (not r["ano"] or r["ano"] == f["ano"])):
+        return 0
+    if f["naturezas"] and not set(f["naturezas"]) & set(r["naturezas"]):
+        return 0
+    if f["entes"] and r["ente"] not in f["entes"]:
+        return 0
+    if f.get("exercicio") and r["exercicio"] and r["exercicio"] != f["exercicio"]:
+        return 0
+    if f["palavras"]:
+        texto = r["_base"][:200000] + " " + sem_acento(r.get("municipio", "") + " " + r.get("pauta_desc", ""))
+        if not all(re.search(r"\b" + re.escape(p), texto) for p in f["palavras"]):
+            return 0
+    if f.get("exercicio") and not r["exercicio"]:
+        return 1 if r.get("situacao") == "em andamento" else 0
+    niveis = []
+    if f["resultados"]:
+        peso = max((r["tags"].get(t, 0) for t in f["resultados"]), default=0)
+        niveis.append(3 if peso >= 2 else 2 if peso >= 1 else 0)
+    for chave in ("multa", "debito"):
+        if f.get(chave):
+            peso = r["tags"].get(chave, 0)
+            niveis.append(3 if peso >= 2 else 2 if peso >= 1 else 0)
+    if not niveis:
+        return 3
+    nivel = min(niveis)
+    if nivel == 0 and r.get("situacao") == "em andamento":
+        return 1
+    return nivel
+
+
+class Relatorias:
+    """Acompanha a fala, separa os processos relatados e diz o que foi decidido em cada um."""
+
+    LIMITE_TEXTO = 150_000
+
+    def __init__(self, arquivo_filtros: str = ""):
+        self.lista: list[dict] = []
+        self.atual: dict | None = None
+        self.filtros = Filtros(arquivo_filtros)
+        self.avisados: dict[tuple[str, int], int] = {}
+        self.lock = threading.Lock()
+        self.versao = 0
+        self._proclamado_ate = 0
+
+    # ---- separar os processos ----
+    def _nova(self, num: str, ano: str, t: float, origem: str, item: dict | None) -> dict:
+        for r in list(self.lista):  # só anunciado (ou retirado) antes e relatado agora: fica o novo
+            if r["num"] == num and (not ano or not r["ano"] or r["ano"] == ano) and r is not self.atual \
+                    and r["situacao"] in ("em andamento", "retirado") and len(r["_base"]) < 4000:
+                self.lista.remove(r)
+        rotulo = (item or {}).get("rotulo") or (f"{num}/{ano}" if ano else num)
+        self._ultimo_id = getattr(self, "_ultimo_id", 0) + 1
+        r = {"id": self._ultimo_id,
+             "num": num, "ano": ano or (item or {}).get("ano", ""), "rotulo": rotulo, "t": t, "t_fim": t,
+             "origem": origem, "pauta_desc": (item or {}).get("desc", ""),
+             "municipio": (item or {}).get("municipio", ""), "relator": (item or {}).get("relator", ""),
+             "_base": "", "_orig": "", "_offs": [], "naturezas": [], "ente": "", "exercicio": "",
+             "resultado": "", "res_peso": 0, "res_classe": "", "res_t": None, "trecho": "",
+             "situacao": "em andamento", "tags": {}, "multa_valor": "", "proclamado": False, "votacao": ""}
+        self.lista.append(r)
+        return r
+
+    def _anexar(self, r: dict, base: str, orig: str, t: float) -> None:
+        if not base.strip():
+            return
+        r["_offs"].append((len(r["_base"]) + 1, t))
+        r["_base"] += " " + base
+        r["_orig"] += " " + orig
+        r["t_fim"] = t
+        if len(r["_base"]) > self.LIMITE_TEXTO:     # processo longo demais: guarda o começo e o fim
+            corte_ini, corte_fim = 8000, len(r["_base"]) - (self.LIMITE_TEXTO - 20000)
+            t_meio = next((tt for p, tt in reversed(r["_offs"]) if p <= corte_fim), t)
+            r["_base"] = r["_base"][:corte_ini] + " … " + r["_base"][corte_fim:]
+            r["_orig"] = r["_orig"][:corte_ini] + " … " + r["_orig"][corte_fim:]
+            desloc = corte_fim - corte_ini - 3
+            r["_offs"] = ([(p, tt) for p, tt in r["_offs"] if p < corte_ini] + [(corte_ini, t_meio)]
+                          + [(p - desloc, tt) for p, tt in r["_offs"] if p > corte_fim])
+
+    def _t_em(self, r: dict, pos: int) -> float:
+        t = r["t"]
+        for p, tt in r["_offs"]:
+            if p > pos:
+                break
+            t = tt
+        return t
+
+    def _retiradas(self, norm: str, t: float) -> None:
+        nums = []
+        for m in _RETIRADA_RE.finditer(norm):     # "retirada de pauta dos processos 3333 e 4444"
+            for mp in re.finditer(r"\bprocess(?:o|os)\b", norm[m.end():m.end() + 300]):
+                nums += _ler_numeros(norm, m.end() + mp.end())
+        for mp in re.finditer(r"\bprocessos\b", norm):   # "os processos 3333 e 4444 foram retirados de pauta"
+            lidos = _ler_numeros(norm, mp.end())
+            if lidos and re.match(r"[\s,]*(?:\w+\s+){0,3}?retirad\w*\s+(?:de|da)\s+pauta\b", norm[lidos[-1][2]:]):
+                nums += lidos
+        for num, ano, _ in nums:
+            if len(num) < 2:
+                continue
+            if self.atual is not None and self.atual["num"] == num:
+                continue      # a classificação do próprio processo pega a retirada
+            if not any(r["num"] == num for r in self.lista):
+                r = self._nova(num, ano, t, "fala", None)
+                r["situacao"], r["resultado"] = "retirado", "retirado"
+                r["tags"] = {"retirado": 3}
+
+    def _inicios(self, base: str, norm: str, avs, itens) -> list[tuple[int, str, str, str, dict | None]]:
+        res = []
+        nas_bases = [m.start() for m in re.finditer(r"\bprocess(?:o|os)\b", base)]
+        for k, m in enumerate(re.finditer(r"\bprocess(o|os)\b", norm)):
+            if k >= len(nas_bases):
+                break
+            nums = _ler_numeros(norm, m.end())
+            if not nums or m.group(1) == "os":
+                continue
+            num, ano, fim = nums[0]
+            if len(num) < 2:
+                continue
+            antes = norm[max(0, m.start() - 45):m.start()]
+            if _RETIRADA_RE.search(antes + " ") or re.search(r"\bvista\b[^.]{0,20}$", antes):
+                continue
+            item = _item_da_pauta(num, ano, itens)
+            atual = res[-1][1:3] if res else ((self.atual["num"], self.atual["ano"]) if self.atual else None)
+            if atual and num == atual[0] and (not ano or not atual[1] or ano == atual[1]):
+                continue
+            if any(r["num"] == num and (not ano or not r["ano"] or r["ano"] == ano)
+                   and r["situacao"] in ("julgado", "indicio") for r in self.lista):
+                continue      # já relatado nesta sessão: é só uma citação
+            if res and nas_bases[k] - res[-1][0] < 90:
+                continue      # "processo X, apensado o processo Y": o primeiro é o relatado
+            if _NAO_INICIO_FORTE.search(antes) or (not item and _NAO_INICIO_FRACO.search(antes)):
+                continue
+            natureza = bool(_NATUREZA_QUALQUER.search(norm[fim:fim + 260])
+                            or _DEPOIS_DO_INICIO.search(norm[fim:fim + 160]))
+            deixa = bool(re.search(r"(?:^|[.!?:;])\s*(?:\w+\s+){0,2}$|\b(?:proximo|seguinte|inici\w*|passo|"
+                                   r"passamos|relat\w*|item \d+|agora|primeiro|ultimo)\b[^.]{0,25}$|"
+                                   r"\b(?:como voto|e o voto|e o meu voto|e a proposta|e o relatorio|em seguida)\b"
+                                   r"[^.]{0,30}$", antes))
+            if item or (ano and (natureza or deixa)) or (natureza and deixa):
+                res.append((nas_bases[k], num, ano or (item or {}).get("ano", ""), "pauta" if item else "fala", item))
+        for av in avs or ():      # a pauta reconheceu o processo sem a palavra "processo" antes
+            if av.get("forca") != "forte" or any(x[1] == av["num"] for x in res):
+                continue
+            if self.atual is not None and self.atual["num"] == av["num"]:
+                continue
+            item = _item_da_pauta(av["num"], av["ano"], itens) or av
+            res.append((0, av["num"], av["ano"], "pauta", item))
+        res.sort(key=lambda x: x[0])
+        return res
+
+    # ---- o que foi decidido ----
+    def _classificar(self, r: dict) -> None:
+        base, orig = r["_base"], r["_orig"]
+        intro = base[:900] + " " + sem_acento(r.get("pauta_desc", ""))
+        nat = sorted((m.start(), k) for k, rx in _NATUREZA_RE for m in [rx.search(intro)] if m)
+        r["naturezas"] = [k for _, k in nat]
+        entes = sorted((m.start(), k) for k, rx in _ENTE_RE for m in [rx.search(intro)] if m)
+        r["ente"] = entes[0][1] if entes else ""
+        if not r.get("municipio"):
+            r["municipio"] = _municipio(orig[:900]) or _municipio(r.get("pauta_desc", ""))
+        m = _EXERCICIO_RE.search(intro)
+        r["exercicio"] = (m.group(1) or m.group(2)) if m else ""
+        decisoes = [d for d in _decisoes(base) if d["peso"] > 0]
+        if "contas_governo" not in r["naturezas"] and re.search(r"\bparecer (?:previo|breve)\b", base) and any(
+                _FAMILIA.get(d["tag"]) == "governo" and d["peso"] >= 2 for d in decisoes):
+            r["naturezas"].append("contas_governo")
+        if r["ente"] == "camara" and not {"contas_governo", "contas_gestao"} & set(r["naturezas"]) \
+                and re.search(r"\bcontas?\b", base[:900]):
+            r["naturezas"].append("contas_gestao")
+        if {"recurso", "embargos"} & set(r["naturezas"]):
+            for d in decisoes:     # "recurso contra o parecer pela desaprovação": decisão anterior
+                if _FAMILIA.get(d["tag"]) not in (None, "provimento") and d["peso"] == 2:
+                    d["peso"], d["classe"] = 1, "passado"
+        por_familia: dict[str, dict] = {}
+        tags: dict[str, int] = {}
+        ultimo = {}
+        for d in decisoes:
+            fam = _FAMILIA.get(d["tag"])
+            if fam:
+                atual = por_familia.get(fam)
+                if atual is None or d["peso"] >= atual["peso"]:
+                    por_familia[fam] = d
+            else:
+                tags[d["tag"]] = max(tags.get(d["tag"], 0), d["peso"])
+                ultimo[d["tag"]] = d
+        principal = None
+        ordem = sorted(r["naturezas"], key=lambda k: k not in ("recurso", "embargos"))
+        for k in ordem:
+            fam = _FAMILIA_DA_NATUREZA.get(k)
+            if fam in por_familia:
+                principal = por_familia[fam]
+                break
+        if principal is None and por_familia:
+            principal = max(por_familia.values(), key=lambda d: (d["peso"], d["pos"]))
+        for d in por_familia.values():
+            if d is principal or d["peso"] >= 3:     # a decisão anterior de um recurso não conta
+                tags[d["tag"]] = d["peso"]
+        if principal is not None and principal["peso"] >= 2 and not any(
+                _FAMILIA_DA_NATUREZA.get(k) for k in r["naturezas"]):
+            fam = _FAMILIA.get(principal["tag"])     # "aprovação/desaprovação" só existe em contas de governo
+            if fam == "governo":
+                r["naturezas"].append("contas_governo")
+            elif fam == "gestao" and (r["ente"] == "camara" or re.search(r"\bcontas?\b", base[:900])):
+                r["naturezas"].append("contas_gestao")
+        situacao = "em andamento"
+        if principal is not None:
+            situacao = "julgado" if principal["peso"] >= 2 else "indicio"
+        for tag in ("vista", "retirado"):
+            d = ultimo.get(tag)
+            if d is not None and (principal is None or d["pos"] > principal["pos"] or principal["peso"] < 2):
+                situacao, principal = tag, d
+        if principal is None:
+            for tag in ("conversao_tce", "arquivamento"):
+                d = ultimo.get(tag)
+                if d is not None and d["peso"] >= 2:
+                    principal, situacao = d, "julgado"
+                    break
+        r["situacao"] = situacao
+        r["tags"] = tags
+        if principal is not None:
+            r["resultado"] = principal["tag"]
+            r["res_peso"], r["res_classe"] = principal["peso"], principal["classe"]
+            r["res_t"] = self._t_em(r, principal["pos"])
+            a = orig.rfind(" ", 0, max(0, principal["pos"] - 110)) + 1
+            b = orig.find(" ", min(len(orig), principal["fim"] + 70))
+            r["trecho"] = ("…" if a > 1 else "") + orig[a:b if b > 0 else len(orig)].strip() + ("…" if b > 0 else "")
+        else:
+            r["resultado"], r["res_peso"], r["res_classe"], r["res_t"], r["trecho"] = "", 0, "", None, ""
+        r["multa_valor"] = ""
+        d = ultimo.get("multa")
+        if d is not None:
+            m = re.search(r"r\$\s?(\d[\d.]*(?:,\d\d)?)(\s*mil\b)?|\b(\d+(?:[.,]\d+)?)\s*mil reais",
+                          base[d["pos"]:d["fim"] + 90])
+            if m:
+                r["multa_valor"] = (f"R$ {m.group(1)}{' mil' if m.group(2) else ''}" if m.group(1)
+                                    else f"R$ {m.group(3)} mil")
+        depois = base[principal["pos"]:] if principal is not None else ""
+        r["votacao"] = ("unanimidade" if re.search(r"\bpor unanimidade\b|\bunanimemente\b", depois)
+                        else "maioria" if re.search(r"\bpor maioria\b|\bvencid[oa]s?\b", depois) else "")
+
+    # ---- entrada principal ----
+    def analisar(self, pars, avisos_pauta=(), pauta=None, silencioso: bool = False) -> list[dict]:
+        """Recebe os parágrafos novos [(t, texto)] e devolve os avisos de filtro novos."""
+        itens = pauta.resumo() if pauta is not None and pauta.itens else []
+        por_t: dict[float, list] = {}
+        for av in avisos_pauta or ():
+            por_t.setdefault(av["t"], []).append(av)
+        with self.lock:
+            self.filtros.recarregar_se_mudou()
+            mudou = set()
+            for t, tx in pars:
+                if not tx or tx.startswith("["):
+                    continue
+                orig = unicodedata.normalize("NFC", tx)
+                base = sem_acento(orig)
+                if len(base) != len(orig):
+                    orig = base       # (raro) as posições não batem: usa o texto sem acento
+                norm = juntar_milhares(extenso_para_digitos(base))
+                self._retiradas(norm, t)
+                pos = 0
+                for p, num, ano, origem, item in self._inicios(base, norm, por_t.get(t), itens):
+                    if self.atual is not None:
+                        if p > pos:
+                            self._anexar(self.atual, base[pos:p], orig[pos:p], t)
+                        self._classificar(self.atual)     # fechado: já sabe se foi julgado
+                        mudou.add(self.atual["id"])
+                    self.atual = self._nova(num, ano, t, origem, item)
+                    mudou.add(self.atual["id"])
+                    pos = p
+                fim = len(base)
+                proc = _PROCLAMACAO_RE.search(base, pos)
+                if proc:
+                    fim = proc.end()
+                if self.atual is not None:
+                    self._anexar(self.atual, base[pos:fim], orig[pos:fim], t)
+                    mudou.add(self.atual["id"])
+                    if proc:
+                        self._classificar(self.atual)
+                if proc:
+                    for r in self.lista[self._proclamado_ate:]:
+                        if r["situacao"] not in ("vista", "retirado"):
+                            r["proclamado"] = True
+                            mudou.add(r["id"])
+                    self._proclamado_ate = len(self.lista)
+                    self.atual = None
+            for r in self.lista:
+                if r["id"] in mudou:
+                    self._classificar(r)
+            if mudou:
+                self.versao += 1
+            return self._avaliar(silencioso)
+
+    def _evento(self, f: dict, r: dict, nivel: int, antigo: bool) -> dict:
+        t = r["res_t"] if nivel >= 2 and r.get("res_t") is not None else r["t"]
+        return {"tipo": "filtro", "filtro": f["texto"], "filtro_id": f["id"], "filtro_desc": descrever_filtro(f),
+                "nivel": nivel, "forca": "forte" if nivel == 3 else "talvez", "antigo": antigo,
+                "rotulo": r["rotulo"], "num": r["num"], "ano": r["ano"], "t": t, "h": hms(t),
+                "desc": resumo_relatoria(r), "curta": resumo_relatoria(r), "trecho": r.get("trecho", ""),
+                "relator": r.get("relator", ""), "municipio": r.get("municipio", ""),
+                "resultado": RESULTADOS.get(r["resultado"], ""), "fonte": _FONTE_CTX.get(r["res_classe"], "")}
+
+    def _avaliar(self, silencioso: bool = False, antigos: bool = False) -> list[dict]:
+        eventos = []
+        for f in self.filtros.todos():
+            for r in self.lista:
+                nivel = _nivel_filtro(f, r)
+                chave = (f["id"], r["id"])
+                if nivel <= self.avisados.get(chave, 0):
+                    continue
+                self.avisados[chave] = nivel
+                if not silencioso:
+                    eventos.append(self._evento(f, r, nivel, antigos or r is not self.atual and nivel == 1))
+        return eventos
+
+    def adicionar_filtro(self, texto: str, salvar: bool = True) -> tuple[dict | None, list[dict]]:
+        """Filtro novo no meio da transcrição: devolve (filtro, processos já relatados que batem)."""
+        with self.lock:
+            f = self.filtros.adicionar(texto, salvar)
+            if f is None:
+                return None, []
+            self.versao += 1
+            return f, self._avaliar(antigos=True)
+
+    def remover_filtro(self, chave: str) -> int:
+        with self.lock:
+            n = self.filtros.remover(chave)
+            if n:
+                self.versao += 1
+            return n
+
+    def achados(self, f: dict) -> list[tuple[dict, int]]:
+        return [(r, n) for r in self.lista for n in [_nivel_filtro(f, r)] if n >= 2 or (n == 1 and r is self.atual)]
+
+    def resumo(self) -> dict:
+        with self.lock:
+            itens = [{"id": r["id"], "rotulo": r["rotulo"], "t": round(r["t"], 2), "h": hms(r["t"]),
+                      "natureza": " / ".join(NATUREZAS[k] for k in r["naturezas"][:2]),
+                      "ente": ENTES.get(r["ente"], ""), "municipio": r["municipio"], "exercicio": r["exercicio"],
+                      "resultado": RESULTADOS.get(r["resultado"], ""), "tom": _TOM.get(r["resultado"], "neutro"),
+                      "fonte": _FONTE_CTX.get(r["res_classe"], ""), "peso": r["res_peso"],
+                      "res_t": r["res_t"], "res_h": hms(r["res_t"]) if r["res_t"] is not None else "",
+                      "trecho": r["trecho"], "situacao": r["situacao"], "proclamado": r["proclamado"],
+                      "multa": r["tags"].get("multa", 0) >= 2, "multa_valor": r["multa_valor"],
+                      "debito": r["tags"].get("debito", 0) >= 2, "votacao": r["votacao"],
+                      "origem": r["origem"], "atual": r is self.atual} for r in self.lista]
+            filtros = [{"id": f["id"], "texto": f["texto"], "desc": descrever_filtro(f),
+                        "salvo": any(x["id"] == f["id"] for x in self.filtros.lista),
+                        "achados": [{"id": r["id"], "rotulo": r["rotulo"], "nivel": n,
+                                     "t": r["res_t"] if n >= 2 and r["res_t"] is not None else r["t"],
+                                     "resultado": _resultado_do_filtro(f, r)}
+                                    for r, n in self.achados(f)]} for f in self.filtros.todos()]
+            return {"v": self.versao, "itens": itens, "filtros": filtros}
+
+
+def _resultado_do_filtro(f: dict, r: dict) -> str:
+    """O resultado que fez o processo entrar no filtro (num recurso: 'Desaprovação', não 'Provimento')."""
+    tags = [t for t in f.get("resultados") or () if r["tags"].get(t, 0) >= 1]
+    if tags:
+        return RESULTADOS[max(tags, key=lambda t: r["tags"][t])]
+    return RESULTADOS.get(r["resultado"], "")
+
+
+def resumo_relatoria(r: dict) -> str:
+    """'Desaprovação (voto do relator) — Contas de governo · Altamira do Maranhão · exercício 2024'."""
+    partes = [" / ".join(NATUREZAS[k] for k in r["naturezas"][:2]) or "Processo"]
+    if r.get("ente") and r["ente"] != "prefeitura":
+        partes.append(ENTES[r["ente"]])
+    if r.get("municipio"):
+        partes.append(r["municipio"])
+    if r.get("exercicio"):
+        partes.append(f"exercício {r['exercicio']}")
+    onde = " · ".join(partes)
+    if r.get("situacao") == "retirado":
+        return f"Retirado de pauta — {onde}"
+    if not r.get("resultado"):
+        return f"{onde} (aguardando o voto)"
+    res = RESULTADOS[r["resultado"]]
+    outros = [t for t, p in r["tags"].items() if p >= 3 and t in _FAMILIA and t != r["resultado"]
+              and _FAMILIA[t] != _FAMILIA.get(r["resultado"])]
+    if outros:
+        res += "; " + "; ".join(RESULTADOS[t].lower() for t in outros[:2])
+    fonte = _FONTE_CTX.get(r.get("res_classe"), "")
+    if r.get("res_peso", 0) < 2:
+        fonte = f"indício: {fonte}" if fonte else "indício"
+    extra = ""
+    if r["tags"].get("multa", 0) >= 2:
+        extra += f", com multa{(' de ' + r['multa_valor']) if r.get('multa_valor') else ''}"
+    if r["tags"].get("debito", 0) >= 2:
+        extra += ", com débito"
+    return f"{res}{extra} ({fonte}) — {onde}"
+
+
+def linhas_relatorias(rel: Relatorias) -> list[str]:
+    """Bloco do fim do TXT: os processos relatados e o que bateu com cada filtro."""
+    with rel.lock:
+        lista = list(rel.lista)
+        filtros = rel.filtros.todos()
+    if not lista:
+        return []
+    linhas = ["", LINHA, "PROCESSOS RELATADOS (identificação automática pelo áudio; confira no vídeo):", ""]
+    for r in lista:
+        quando = f"[{hms(r['t'])}]" if r["_base"] or r["situacao"] != "retirado" else "[pauta]"
+        linhas.append(f"  {quando} Proc. {r['rotulo']}: {resumo_relatoria(r)}")
+        if r.get("res_t") is not None and r["situacao"] in ("julgado", "indicio", "vista"):
+            linhas.append(f"      decisão ouvida em {hms(r['res_t'])}"
+                          + (" · aprovado pelo plenário" if r.get("proclamado") and r["situacao"] == "julgado" else ""))
+    if filtros:
+        linhas += ["", "FILTROS:"]
+        for f in filtros:
+            achados = [(r, n) for r in lista for n in [_nivel_filtro(f, r)] if n >= 2]
+            linhas.append(f'  "{f["texto"]}" ({descrever_filtro(f)}): '
+                          + (f"{len(achados)} processo(s)" if achados else "nenhum processo"))
+            for r, n in achados:
+                linhas.append(f"      {r['rotulo']} [{hms(r['res_t'] if r.get('res_t') is not None else r['t'])}] "
+                              f"{_resultado_do_filtro(f, r)}" + ("" if n == 3 else " (indício)"))
+    return linhas
+
+
+def notificar_filtro(ativo: bool, ev: dict, url_painel: str = "") -> None:
+    if not ativo or not _NOTIFICACAO_OK or not shutil.which("termux-notification"):
+        return
+    titulo = f"Filtro: {ev['filtro'][:50]}"
+    texto = f"Processo {ev['rotulo']}: {ev['desc']}"[:300]
+    cmd = ["termux-notification", "--id", f"tce-filtro-{ev['filtro_id']}-{ev['num']}", "--title", titulo,
+           "--content", texto, "--priority", "high", "--vibrate", "300,150,300", "--sound", "--group", "tce-filtro"]
+    if url_painel:
+        cmd += ["--action", f"termux-open-url {url_painel}"]
+
+    def enviar():
+        try:
+            subprocess.run(cmd, timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+    threading.Thread(target=enviar, daemon=True).start()
+
+
+def anunciar_filtros(eventos, notif: bool = False, url_painel: str = "") -> None:
+    for ev in eventos:
+        if ev.get("antigo"):
+            continue
+        if ev["nivel"] == 3:
+            avisar(f'\a\n>>> FILTRO "{ev["filtro"]}": processo {ev["rotulo"]} [{ev["h"]}]')
+            avisar(f"    {ev['desc']}\n")
+            notificar_filtro(notif, ev, url_painel)
+        elif ev["nivel"] == 2:
+            avisar(f'   (filtro "{ev["filtro"]}": indício no processo {ev["rotulo"]}: {ev["desc"]})')
+        else:
+            avisar(f'   (filtro "{ev["filtro"]}": começou o processo {ev["rotulo"]}; aviso quando sair o voto)')
+
+
+def preparar_relatorias(a) -> Relatorias | None:
+    if sem_acento(str(getattr(a, "relatorias", "auto") or "auto")) in ("nao", "0", "no", "off"):
+        return None
+    try:
+        rel = Relatorias(arquivo_filtros(a.dados))
+    except Exception as e:  # noqa: BLE001 - nunca impede a transcrição
+        avisar(f"   (identificador de relatorias desligado: {e})")
+        return None
+    if rel.filtros.lista:
+        avisar(f">> Filtros: {len(rel.filtros.lista)} ativo(s). Aviso quando um processo relatado se encaixar:")
+        for f in rel.filtros.lista:
+            avisar(f'     "{f["texto"]}" -> {descrever_filtro(f)}')
+    return rel
+
+
+def paragrafos_txt(caminho: str, limite: int | None = None) -> list[tuple[float, str]]:
+    """Os parágrafos [hh:mm:ss] de um TXT do TCE Transcritor (ou de outro com esse formato)."""
+    try:
+        with open(caminho, "rb") as f:
+            bruto = f.read(limite) if limite else f.read()
+    except OSError:
+        return []
+    pars = []
+    for m in re.finditer(r"^\[(\d\d):(\d\d):(\d\d)\] (.+?)(?=\n\n|\n\[|\Z)", bruto.decode("utf-8", "replace"),
+                         re.M | re.S):
+        pars.append((int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3)),
+                     re.sub(r"\s*\n\s*", " ", m.group(4).strip())))
+    return pars
+
+
+def cmd_filtro(a) -> int:
+    filtros = Filtros(arquivo_filtros(a.dados))
+    texto = " ".join(a.texto or []).strip()
+    if a.apagar is not None:
+        n = filtros.remover(str(a.apagar).strip() or "tudo")
+        avisar(f">> {n} filtro(s) apagado(s)." if n else ">> Nenhum filtro com esse número.")
+    elif texto:
+        f = filtros.adicionar(texto)
+        if f is None:
+            avisar(">> Não entendi esse filtro. Exemplos:\n"
+                   '     tce filtro "contas de governo desaprovadas"\n'
+                   '     tce filtro "contas de gestão da câmara regulares ou irregulares"\n'
+                   '     tce filtro "representações procedentes com multa"')
+            return 1
+        avisar(f'>> Filtro salvo: "{f["texto"]}"\n   Entendi: {descrever_filtro(f)}')
+        avisar("   Na próxima live (e na que está rodando) o TCE avisa quando um processo relatado se encaixar.")
+    if not filtros.lista:
+        avisar("Nenhum filtro salvo. Exemplo: tce filtro \"contas de governo desaprovadas\"")
+        return 0
+    if not texto or a.apagar is not None:
+        avisar("Filtros salvos:")
+        for i, f in enumerate(filtros.lista, 1):
+            avisar(f'  {i}. "{f["texto"]}"\n       -> {descrever_filtro(f)}')
+        avisar("Para apagar: tce filtro apagar NÚMERO (ou: tce filtro apagar tudo)")
+    return 0
+
+
+def cmd_relatorias(a) -> int:
+    """Lê um TXT já pronto (live, fiel, gravada) e lista os processos relatados e os filtros."""
+    caminho = a.arquivo
+    if not caminho:
+        pasta = os.path.expanduser(a.pasta_saida)
+        txts = sorted(glob.glob(os.path.join(pasta, "*.txt")), key=os.path.getmtime, reverse=True)
+        if not txts:
+            erro(f"nenhum TXT em {pasta}; diga qual: tce relatorias ARQUIVO.txt")
+            return 1
+        caminho = txts[0]
+    caminho = os.path.abspath(os.path.expanduser(caminho))
+    pars = paragrafos_txt(caminho)
+    if not pars:
+        erro(f"não achei parágrafos [hh:mm:ss] em {caminho}")
+        return 1
+    rel = Relatorias(arquivo_filtros(a.dados))
+    for texto in a.filtro or []:
+        if rel.filtros.adicionar(texto, salvar=False) is None:
+            avisar(f'>> Não entendi o filtro "{texto}" (ignorado).')
+    pauta = Pauta(arquivo_pauta(a.dados)) if getattr(a, "com_pauta", False) else None
+    rel.analisar(pars, (), pauta, silencioso=True)
+    avisar(f">> {os.path.basename(caminho)}")
+    linhas = linhas_relatorias(rel)
+    if not linhas:
+        avisar(">> Não identifiquei processos relatados nesse texto.")
+        return 0
+    for linha in linhas[2:]:
+        avisar(linha)
+    return 0
+
+
+# ----------------------------------------------------------------------------
 # painel no navegador (acompanhar a transcrição ao vivo)
 # ----------------------------------------------------------------------------
 
@@ -1958,6 +2993,27 @@ background:none;color:var(--suave)}
 .mais button,.mais a{border:1px solid var(--linha);background:var(--fundo);color:var(--texto);border-radius:10px;
 padding:12px;font-size:15px;text-align:center;text-decoration:none}
 label.troca{display:flex;align-items:center;gap:8px;font-size:14px;margin:8px 0}
+#btFiltros .n{font-size:12px;background:var(--vivo);color:#fff;border-radius:999px;padding:0 6px;min-width:18px}
+.folha h3{font-size:16px;margin:16px 0 4px;display:flex;align-items:center;gap:8px}
+.linhaFiltro{display:flex;gap:8px;margin:6px 0 4px}
+.linhaFiltro input{flex:1;min-width:0;font-size:16px;padding:9px 10px;border-radius:10px;border:1px solid var(--linha);
+background:var(--fundo);color:var(--texto)}
+.linhaFiltro button{flex:none;border:1px solid var(--marca);background:var(--marca);color:#fff;border-radius:10px;
+padding:9px 12px;font-size:15px}
+.exemplos{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 8px}
+.exemplos button{font-size:12.5px;border:1px dashed var(--linha);background:none;color:var(--suave);border-radius:999px;
+padding:4px 10px}
+.filtro{border:1px solid var(--linha);border-left:4px solid var(--marca);border-radius:12px;padding:8px 10px;margin:8px 0}
+.filtro .cab{display:flex;gap:8px;align-items:flex-start}
+.filtro .txt{font-weight:700;flex:1;font-size:15px}
+.filtro .int{font-size:12.5px;color:var(--suave);margin-top:2px}
+.filtro .x{border:0;background:none;color:var(--suave);font-size:20px;line-height:1;padding:0 4px}
+.chip.ruim{background:var(--vivo);border-color:var(--vivo);color:#fff}
+.chip.bom{background:var(--ok);border-color:var(--ok);color:#fff}
+.chip.ressalva{background:var(--alerta-borda);border-color:var(--alerta-borda);color:#000}
+.chip.n2{border-style:dashed}
+.item.agora{border-color:var(--marca);box-shadow:0 0 0 1px var(--marca)}
+.item .tre{font-size:12.5px;color:var(--suave);font-style:italic;margin-top:4px;line-height:1.35}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:130px;background:#000c;color:#fff;
 padding:8px 14px;border-radius:8px;font-size:14px;z-index:30}
 </style>
@@ -1984,6 +3040,7 @@ o TCE avisa quando cada um for citado.</div></main>
 <nav><div class="dentro">
   <input id="busca" type="search" placeholder="Buscar" autocomplete="off" aria-label="Buscar no texto">
   <button id="btPauta" aria-label="Pauta da sessão">Pauta <span class="n" id="nPauta" hidden></span></button>
+  <button id="btFiltros" aria-label="Filtros e processos relatados">Filtros <span class="n" id="nFiltros" hidden></span></button>
   <button id="btVideo" aria-pressed="false" hidden>Vídeo</button>
   <button id="btMais" aria-label="Mais opções">⋯</button>
 </div></nav>
@@ -2009,6 +3066,19 @@ o TCE avisa quando cada um for citado.</div></main>
   </div>
   <label class="troca"><input type="checkbox" id="somAviso"> Som e vibração nos avisos</label>
 </section>
+<section class="folha" id="folhaFiltros" aria-label="Filtros e processos relatados">
+  <h2>Filtros<button class="x" data-fecha>×</button></h2>
+  <p class="nota">Escreva do seu jeito o que procura. Quando um processo relatado se encaixar, aparece um aviso
+  aqui em cima (e notificação, se ligada). Vale para esta live e para as próximas.</p>
+  <div class="linhaFiltro"><input id="filtroTexto" type="text" enterkeyhint="done" autocomplete="off"
+    placeholder="Ex.: contas de governo desaprovadas"><button id="filtroAdd">Adicionar</button></div>
+  <div class="exemplos" id="exemplos"></div>
+  <div id="filtrosLista"></div>
+  <h3>Processos relatados <span class="chip" id="relQtd"></span></h3>
+  <p class="nota">Identificação automática pelo áudio: número, tipo, município e o voto do relator
+  (o parecer do Ministério Público/unidade técnica aparece como indício). Confira no vídeo.</p>
+  <div id="relLista"></div>
+</section>
 <section class="folha" id="folhaMais" aria-label="Mais opções">
   <h2>Opções<button class="x" data-fecha>×</button></h2>
   <div class="mais">
@@ -2026,7 +3096,7 @@ const $ = s => document.querySelector(s);
 const guarda = {get(k, p){try{const v = localStorage.getItem("tce." + k); return v === null ? p : v}catch(e){return p}},
   set(k, v){try{localStorage.setItem("tce." + k, v)}catch(e){}}};
 let pars = [], versao = -1, fim = false, info = {}, seguir = true, termo = "", falhas = 0, sessao = null;
-let pauta = null, ultimoAlerta = -1, alertaAtual = null, audio = null;
+let pauta = null, ultimoAlerta = -1, alertaAtual = null, audio = null, rel = null, relV = -1;
 const lista = $("#lista"), vazio = $("#vazio");
 
 function semAcento(s){return (s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase()}
@@ -2075,7 +3145,7 @@ function irPara(t){
 }
 function marcaCitados(){
   document.querySelectorAll(".par.citado").forEach(d => d.classList.remove("citado"));
-  if(alertaAtual && !(pauta && pauta.itens.some(it => it.rotulo === alertaAtual.rotulo))){
+  if(alertaAtual && alertaAtual.tipo !== "filtro" && !(pauta && pauta.itens.some(it => it.rotulo === alertaAtual.rotulo))){
     $("#alerta").style.display = "none"; alertaAtual = null; ajustaCab();   // pauta trocada/apagada
   }
   if(!pauta) return;
@@ -2150,11 +3220,76 @@ function desenhaPauta(){
     caixa.append(c);
   }
 }
+const EXEMPLOS = ["contas de governo desaprovadas", "contas de gestão da câmara regulares ou irregulares",
+  "representações procedentes com multa", "recursos não providos", "pedidos de vista"];
+function botaoTempo(rotulo, t, cls){const b = el("button", "chip " + (cls || ""), rotulo);
+  b.onclick = () => {fechaFolhas(); irPara(t)}; return b}
+function desenhaFiltros(){
+  const fs = rel ? rel.filtros : [], itens = rel ? rel.itens : [];
+  const achados = new Set(); fs.forEach(f => f.achados.forEach(x => {if(x.nivel === 3) achados.add(x.id)}));
+  $("#nFiltros").hidden = !achados.size; $("#nFiltros").textContent = achados.size;
+  const ex = $("#exemplos"); ex.textContent = "";
+  if(!fs.length) EXEMPLOS.forEach(t => {const b = el("button", "", t); b.onclick = () => {$("#filtroTexto").value = t; $("#filtroTexto").focus()}; ex.append(b)});
+  const caixa = $("#filtrosLista"); caixa.textContent = "";
+  for(const f of fs){
+    const c = el("div", "filtro"), cab = el("div", "cab");
+    cab.append(el("div", "txt", "“" + f.texto + "”"));
+    const x = el("button", "x", "×"); x.setAttribute("aria-label", "Apagar filtro"); x.onclick = () => apagaFiltro(f.id, f.texto);
+    cab.append(x); c.append(cab, el("div", "int", "Entendi: " + f.desc));
+    const m = el("div", "mencoes");
+    if(!f.achados.length) m.append(el("span", "nota", "nenhum processo ainda"));
+    f.achados.forEach(a => m.append(botaoTempo(a.rotulo + (a.nivel === 3 ? " · " + a.resultado : a.nivel === 2 ? " · indício" : " · em julgamento"),
+      a.t, a.nivel === 3 ? "forte" : "n2")));
+    c.append(m); caixa.append(c);
+  }
+  $("#relQtd").textContent = itens.length ? itens.length + "" : "nenhum ainda";
+  const lst = $("#relLista"); lst.textContent = "";
+  for(const it of itens.slice().reverse()){
+    const c = el("div", "item" + (it.atual ? " agora" : "")), cab = el("div", "cab");
+    cab.append(el("span", "num", "Proc. " + it.rotulo));
+    const res = it.situacao === "em andamento" ? (it.atual ? "em julgamento" : "sem voto identificado") : it.resultado;
+    cab.append(el("span", "chip " + (it.situacao === "julgado" ? it.tom : "") + (it.peso < 2 && it.resultado ? " n2" : ""), res || "?"));
+    c.append(cab);
+    const desc = [it.natureza, it.ente && it.ente !== "Prefeitura/Município" ? it.ente : "", it.municipio,
+      it.exercicio ? "exercício " + it.exercicio : ""].filter(Boolean).join(" · ");
+    if(desc) c.append(el("div", "desc", desc));
+    const info = [it.fonte && it.resultado ? (it.peso < 2 ? "indício: " : "") + it.fonte : "",
+      it.multa ? "multa" + (it.multa_valor ? " " + it.multa_valor : "") : "", it.debito ? "débito" : "",
+      it.votacao, it.proclamado && it.situacao === "julgado" ? "aprovado pelo plenário" : ""].filter(Boolean).join(" · ");
+    if(info) c.append(el("div", "rel", info));
+    if(it.trecho) c.append(el("div", "tre", "“" + it.trecho + "”"));
+    const m = el("div", "mencoes"); m.append(botaoTempo("início " + it.h, it.t));
+    if(it.res_h) m.append(botaoTempo("decisão " + it.res_h, it.res_t)); c.append(m);
+    lst.append(c);
+  }
+}
+async function enviaFiltro(){
+  const t = $("#filtroTexto").value.trim(); if(!t){toast("Escreva o filtro"); return}
+  try{
+    const r = await fetch("/filtro", {method: "POST", headers: {"X-TCE": "1", "Content-Type": "text/plain;charset=utf-8"}, body: t});
+    const j = await r.json();
+    if(!r.ok || !j.ok){toast(j.erro || "Não entendi o filtro"); return}
+    $("#filtroTexto").value = ""; relV = -2; versao = -2;
+    toast("Entendi: " + j.desc + (j.achados ? " (" + j.achados + " já relatado" + (j.achados > 1 ? "s" : "") + ")" : ""));
+  }catch(e){toast("O TCE Transcritor não respondeu")}
+}
+async function apagaFiltro(id, texto){
+  if(!confirm("Apagar o filtro “" + texto + "”?")) return;
+  try{await fetch("/filtro/apagar?id=" + encodeURIComponent(id), {method: "POST", headers: {"X-TCE": "1"}});
+    relV = -2; versao = -2; toast("Filtro apagado")}catch(e){}
+}
 let editando = false;
 function mostraAlerta(a, chamar){
   alertaAtual = a;
-  $("#alRotulo").textContent = a.forca === "forte" ? "Processo da pauta sendo relatado agora"
-    : a.forca === "provavel" ? "Acho que este processo está sendo relatado" : "Talvez este processo (pista fraca)";
+  if(a.tipo === "filtro"){
+    $("#alRotulo").textContent = (a.nivel === 3 ? "Filtro: " : a.nivel === 2 ? "Indício para o filtro: "
+      : "Começou um processo do filtro: ") + "“" + a.filtro + "”";
+    $("#alPauta").textContent = "Filtros";
+  } else {
+    $("#alRotulo").textContent = a.forca === "forte" ? "Processo da pauta sendo relatado agora"
+      : a.forca === "provavel" ? "Acho que este processo está sendo relatado" : "Talvez este processo (pista fraca)";
+    $("#alPauta").textContent = "Pauta";
+  }
   $("#alNum").textContent = "Processo " + a.rotulo;
   $("#alDesc").textContent = a.curta || a.desc || "";
   $("#alMeta").textContent = [a.relator ? "Relator(a): " + a.relator : "", "ouvido às " + a.h].filter(Boolean).join(" · ") +
@@ -2208,12 +3343,12 @@ async function enviaPauta(corpo, nome){
 async function puxa(){
   while(!fim){
     try{
-      const r = await fetch("/api?desde=" + pars.length + "&v=" + versao + "&esperar=1", {cache: "no-store"});
+      const r = await fetch("/api?desde=" + pars.length + "&v=" + versao + "&rv=" + relV + "&esperar=1", {cache: "no-store"});
       if(!r.ok) throw new Error(r.status);
       const j = await r.json(); falhas = 0;
       if(j.id !== sessao || j.inicio !== pars.length){   // outra transcrição, ou o motor recomeçou
         const mudou = j.id !== sessao; sessao = j.id; pars = []; versao = -1; refazLista();
-        if(mudou){info = j.info; $("#titulo").textContent = info.titulo || "TCE Transcritor"; ultimoAlerta = -1;
+        if(mudou){info = j.info; $("#titulo").textContent = info.titulo || "TCE Transcritor"; ultimoAlerta = -1; relV = -1;
           document.title = (info.titulo || "TCE") + " · TCE Transcritor"; $("#caixa").textContent = ""; configuraVideo()}
         if(j.inicio !== 0) continue;
       }
@@ -2228,6 +3363,7 @@ async function puxa(){
       }
       const pautaAntes = JSON.stringify(pauta);
       pauta = j.pauta; if(JSON.stringify(pauta) !== pautaAntes){desenhaPauta(); marcaCitados()}
+      if(j.relatorias){rel = j.relatorias; relV = rel.v; desenhaFiltros()}
       trataAlertas(j.alertas || []);
       mostraSituacao(j.situacao); fim = !!j.situacao.fim;
     }catch(e){
@@ -2244,7 +3380,10 @@ function abreFolha(id){$("#fundo").style.display = "block"; $(id).style.display 
 function fechaFolhas(){$("#fundo").style.display = "none"; document.querySelectorAll(".folha").forEach(f => f.style.display = "none")}
 document.querySelectorAll("[data-fecha]").forEach(b => b.onclick = fechaFolhas); $("#fundo").onclick = fechaFolhas;
 $("#btPauta").onclick = () => {desenhaPauta(); abreFolha("#folhaPauta")};
-$("#alPauta").onclick = $("#btPauta").onclick;
+$("#btFiltros").onclick = () => {desenhaFiltros(); abreFolha("#folhaFiltros")};
+$("#alPauta").onclick = () => (alertaAtual && alertaAtual.tipo === "filtro" ? $("#btFiltros") : $("#btPauta")).onclick();
+$("#filtroAdd").onclick = enviaFiltro;
+$("#filtroTexto").addEventListener("keydown", e => {if(e.key === "Enter"){e.preventDefault(); enviaFiltro()}});
 $("#btMais").onclick = () => abreFolha("#folhaMais");
 $("#pautaSalvar").onclick = () => {const t = $("#pautaTexto").value.trim(); if(!t){toast("Cole o texto da pauta"); return}
   enviaPauta(new TextEncoder().encode(t), "pauta.txt")};
@@ -2293,9 +3432,11 @@ class Painel:
     próprio aparelho."""
 
     def __init__(self, titulo: str, link: str = "", video: str = "", modo: str = "aovivo",
-                 txt: str = "", porta: int = 8765, pauta: Pauta | None = None):
+                 txt: str = "", porta: int = 8765, pauta: Pauta | None = None,
+                 relatorias: Relatorias | None = None):
         self.info = {"titulo": titulo, "link": link, "video": video}
         self.modo, self.txt, self.porta, self.pauta = modo, txt, porta, pauta
+        self.relatorias = relatorias
         self.pars: list[dict] = []
         self.alertas: list[dict] = []
         self.serie = 0
@@ -2312,15 +3453,7 @@ class Painel:
 
     def carregar_txt(self, caminho: str, limite: int | None = None) -> None:
         """Ao retomar, mostra o que já estava no TXT."""
-        try:
-            with open(caminho, "rb") as f:
-                bruto = f.read(limite) if limite else f.read()
-        except OSError:
-            return
-        for m in re.finditer(r"^\[(\d\d):(\d\d):(\d\d)\] (.+?)(?=\n\n|\n\[|\Z)",
-                             bruto.decode("utf-8", "replace"), re.M | re.S):
-            t = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
-            self.pars.append(self._par(t, m.group(4).strip()))
+        self.pars.extend(self._par(t, tx) for t, tx in paragrafos_txt(caminho, limite))
 
     def adicionar(self, pars) -> None:
         with self.cond:
@@ -2361,15 +3494,46 @@ class Painel:
         self.alertar([av for av in avisos if av["t"] >= ultimo - 120])
         self.atualizar()
 
-    def _resposta(self, desde: int, versao: int, esperar: bool) -> dict:
+    def _resposta(self, desde: int, versao: int, esperar: bool, rv: int = -1) -> dict:
         with self.cond:
             if esperar and versao == self.versao and not self.situacao.get("fim"):
                 self.cond.wait(timeout=25)
             desde = max(0, min(desde, len(self.pars)))
-            return {"id": self.id, "v": self.versao, "inicio": desde, "pars": self.pars[desde:],
+            resp = {"id": self.id, "v": self.versao, "inicio": desde, "pars": self.pars[desde:],
                     "situacao": dict(self.situacao), "info": self.info, "alertas": list(self.alertas),
                     "pauta": ({"itens": self.pauta.resumo(), "salva_em": self.pauta.salva_em}
                               if self.pauta is not None else None)}
+        rel = self.relatorias
+        if rel is not None and rv != rel.versao:   # a lista de processos só vai quando muda
+            try:
+                resp["relatorias"] = rel.resumo()
+            except Exception:  # noqa: BLE001
+                pass
+        return resp
+
+    def receber_filtro(self, texto: str) -> dict:
+        if self.relatorias is None:
+            return {"ok": False, "erro": "filtros indisponíveis neste modo"}
+        f, eventos = self.relatorias.adicionar_filtro(texto)
+        if f is None:
+            return {"ok": False, "erro": "não entendi o filtro; ex.: contas de governo desaprovadas"}
+        avisar(f'>> Filtro novo pelo painel: "{f["texto"]}" -> {descrever_filtro(f)}')
+        antigos = [ev for ev in eventos if ev["nivel"] >= 2]
+        for ev in antigos:
+            avisar(f"     já relatado: processo {ev['rotulo']} [{ev['h']}] {ev['desc']}")
+        self.alertar(eventos, antigos=True)
+        self.atualizar()
+        return {"ok": True, "desc": descrever_filtro(f), "achados": len(antigos)}
+
+    def apagar_filtro(self, chave: str) -> dict:
+        if self.relatorias is None:
+            return {"ok": False, "erro": "filtros indisponíveis neste modo"}
+        n = self.relatorias.remover_filtro(chave or "tudo")
+        with self.cond:
+            self.alertas = [av for av in self.alertas if av.get("tipo") != "filtro"
+                            or any(f["id"] == av.get("filtro_id") for f in self.relatorias.filtros.todos())]
+        self.atualizar()
+        return {"ok": True, "n": n}
 
     def receber_pauta(self, corpo: bytes, nome: str) -> dict:
         if self.pauta is None:
@@ -2436,9 +3600,10 @@ class Painel:
                     try:
                         desde = int(q.get("desde", ["0"])[0])
                         versao = int(q.get("v", ["-1"])[0])
+                        rv = int(q.get("rv", ["-1"])[0])
                     except ValueError:
-                        desde, versao = 0, -1
-                    return self._json(200, painel._resposta(desde, versao, "esperar" in q))
+                        desde, versao, rv = 0, -1, -1
+                    return self._json(200, painel._resposta(desde, versao, "esperar" in q, rv))
                 if partes.path == "/txt" and painel.txt and os.path.exists(painel.txt):
                     with open(painel.txt, "rb") as f:
                         corpo = f.read()
@@ -2466,6 +3631,12 @@ class Painel:
                     nome = urllib.parse.parse_qs(partes.query).get("nome", [""])[0]
                     r = painel.receber_pauta(corpo, nome)
                     return self._json(200 if r.get("ok") else 400, r)
+                if partes.path == "/filtro":
+                    r = painel.receber_filtro(corpo.decode("utf-8", "replace")[:300])
+                    return self._json(200 if r.get("ok") else 400, r)
+                if partes.path == "/filtro/apagar":
+                    chave = urllib.parse.parse_qs(partes.query).get("id", ["tudo"])[0]
+                    return self._json(200, painel.apagar_filtro(chave))
                 if partes.path == "/pauta/apagar" and painel.pauta is not None:
                     painel.pauta.limpar()
                     with painel.cond:
@@ -2558,7 +3729,8 @@ def transcrever(fonte, whisper: Whisper, escritor: Escritor, estado: Estado, *,
                 captura: Captura | None = None, eventos: str | None = None,
                 notif: bool = False, titulo_notif: str = "TCE Transcritor",
                 mostrar_texto: bool = True, painel: Painel | None = None,
-                pauta: Pauta | None = None, notif_pauta: bool = False) -> float:
+                pauta: Pauta | None = None, notif_pauta: bool = False,
+                relatorias: Relatorias | None = None) -> float:
     """Lê o áudio em blocos, corta no silêncio, transcreve e grava. Devolve a posição final."""
     if ao_vivo:
         bloco = min(bloco, 28.0)
@@ -2636,10 +3808,17 @@ def transcrever(fonte, whisper: Whisper, escritor: Escritor, estado: Estado, *,
             except Exception as e:  # noqa: BLE001 - a pauta nunca pode parar a transcrição
                 avisar(f"   (erro no detector de processos: {e})")
             pars = com_marcas_pauta(pars, avisos_pauta)
+        eventos_filtro = []
+        if relatorias is not None and pars:
+            try:
+                eventos_filtro = relatorias.analisar(pars, avisos_pauta, pauta)
+            except Exception as e:  # noqa: BLE001 - o identificador nunca pode parar a transcrição
+                avisar(f"   (erro no identificador de relatorias: {e})")
         escritor.paragrafos(pars)
         if painel is not None:
             painel.adicionar(pars)
             painel.alertar(avisos_pauta)
+            painel.alertar(eventos_filtro)
         if segs:
             contexto = (contexto + " " + " ".join(tx for _, _, tx in segs))[-600:]
         processado_agora += dur_bloco
@@ -2654,6 +3833,9 @@ def transcrever(fonte, whisper: Whisper, escritor: Escritor, estado: Estado, *,
         if avisos_pauta:
             anunciar_pauta(avisos_pauta, (notif or notif_pauta) and ao_vivo,
                            painel.url if painel is not None else "")
+        if eventos_filtro:
+            anunciar_filtros(eventos_filtro, (notif or notif_pauta) and ao_vivo,
+                             painel.url if painel is not None else "")
         decorrido = max(0.001, time.time() - t_inicio)
         vel = processado_agora / decorrido
         if ao_vivo and captura is not None:
@@ -2748,9 +3930,10 @@ def quer_painel(a, ao_vivo: bool) -> bool:
 
 
 def abrir_painel(a, titulo: str, link: str, video: str, ao_vivo: bool, txt: str,
-                 bytes_validos: int | None, pauta: Pauta | None = None) -> Painel | None:
+                 bytes_validos: int | None, pauta: Pauta | None = None,
+                 relatorias: Relatorias | None = None) -> Painel | None:
     painel = Painel(titulo, link, video, "aovivo" if ao_vivo else "arquivo", txt,
-                    int(getattr(a, "porta_painel", 8765) or 8765), pauta)
+                    int(getattr(a, "porta_painel", 8765) or 8765), pauta, relatorias)
     if bytes_validos:
         painel.carregar_txt(txt, bytes_validos)
     url = painel.iniciar()
@@ -2784,7 +3967,13 @@ def executar(a, fonte_fabrica, *, estado: Estado, sessao: str, titulo: str, sufi
         estado.atualizar(txt_bytes=escritor.tamanho())
     avisar(f">> Salvando em: {txt}")
     pauta = preparar_pauta(a, nova=bytes_validos is None or not ao_vivo, ao_vivo=ao_vivo)
-    painel = (abrir_painel(a, titulo, link, video, ao_vivo, txt, bytes_validos, pauta)
+    relatorias = preparar_relatorias(a)
+    if relatorias is not None and bytes_validos:
+        try:      # retomando: refaz a lista com o que já estava no TXT (sem avisar de novo)
+            relatorias.analisar(paragrafos_txt(txt, bytes_validos), (), pauta, silencioso=True)
+        except Exception as e:  # noqa: BLE001
+            avisar(f"   (não consegui reler os processos já relatados: {e})")
+    painel = (abrir_painel(a, titulo, link, video, ao_vivo, txt, bytes_validos, pauta, relatorias)
               if quer_painel(a, ao_vivo) else None)
     if captura is not None:
         captura.painel = painel
@@ -2800,7 +3989,7 @@ def executar(a, fonte_fabrica, *, estado: Estado, sessao: str, titulo: str, sufi
                           total=total, bloco=a.bloco, prompt_base=a.prompt, ao_vivo=ao_vivo,
                           captura=captura, eventos=eventos, notif=a.notificar,
                           titulo_notif=f"TCE: {titulo[:40]}", painel=painel, pauta=pauta,
-                          notif_pauta=getattr(a, "aviso_pauta", False))
+                          notif_pauta=getattr(a, "aviso_pauta", False), relatorias=relatorias)
         completo = True
     except KeyboardInterrupt:
         avisar("\n>> Interrompido. O que já foi transcrito está salvo.")
@@ -2814,6 +4003,13 @@ def executar(a, fonte_fabrica, *, estado: Estado, sessao: str, titulo: str, sufi
         if pauta is not None and pauta.itens and (ao_vivo or any(it["mencoes"] for it in pauta.itens)):
             try:
                 escritor.linhas(resumo_pauta_txt(pauta))
+            except Exception:
+                pass
+        if relatorias is not None:
+            try:
+                linhas = linhas_relatorias(relatorias)
+                if linhas:
+                    escritor.linhas(linhas)
             except Exception:
                 pass
         if completo:
@@ -3814,6 +5010,8 @@ def opcoes_comuns(p: argparse.ArgumentParser) -> None:
                    help="processos para avisar quando citados: auto (a pauta salva, se recente), nao, ou um arquivo")
     p.add_argument("--aviso-pauta", action="store_true", default=os.environ.get("TCE_AVISO_PAUTA") == "1",
                    help="notificação do Android quando um processo da pauta for citado")
+    p.add_argument("--relatorias", default=os.environ.get("TCE_RELATORIAS", "auto"),
+                   help="identifica os processos relatados e o voto, e avisa pelos filtros: auto, nao")
     p.add_argument("--espera-live", type=float, default=float(os.environ.get("TCE_ESPERA_LIVE", "1800")),
                    help="segundos tentando (re)conectar à live antes de desistir")
     p.add_argument("--formato-aovivo", default=os.environ.get("TCE_FORMATO_AOVIVO", "ba/91/92/93/94/w"))
@@ -3853,6 +5051,19 @@ def principal(argv=None) -> int:
     p.add_argument("arquivo", nargs="?", default=None, help=".docx, .pdf, .txt ou - (texto colado)")
     p.add_argument("--limpar", action="store_true", help="apaga a pauta salva")
     p.add_argument("--mostrar", action="store_true", help="só mostra a pauta salva")
+    p.add_argument("--dados", default=os.environ.get("TCE_DADOS", os.path.expanduser("~/.local/share/tce")))
+
+    p = sub.add_parser("filtro", help="salva um filtro: avisa quando um processo relatado se encaixar")
+    p.add_argument("texto", nargs="*", help='ex.: "contas de governo desaprovadas"')
+    p.add_argument("--apagar", nargs="?", const="tudo", default=None, help="número do filtro ou 'tudo'")
+    p.add_argument("--mostrar", action="store_true")
+    p.add_argument("--dados", default=os.environ.get("TCE_DADOS", os.path.expanduser("~/.local/share/tce")))
+
+    p = sub.add_parser("relatorias", help="lista os processos relatados num TXT e o que bateu com os filtros")
+    p.add_argument("arquivo", nargs="?", default=None, help="TXT da transcrição (padrão: o mais recente)")
+    p.add_argument("--filtro", action="append", default=[], help="filtro só para esta consulta (repetível)")
+    p.add_argument("--com-pauta", action="store_true", help="usa também a pauta salva")
+    p.add_argument("--pasta-saida", default=os.environ.get("TCE_SAIDA", pasta_saida_padrao()))
     p.add_argument("--dados", default=os.environ.get("TCE_DADOS", os.path.expanduser("~/.local/share/tce")))
 
     p = sub.add_parser("aovivo", help="transcreve uma live em tempo real")
@@ -3945,7 +5156,8 @@ def principal(argv=None) -> int:
                "velocidade": cmd_velocidade, "dividir": cmd_dividir, "juntar": cmd_juntar,
                "nuvem": cmd_nuvem, "nuvem-testar": cmd_nuvem_testar, "recentes": cmd_recentes,
                "nuvem-baixar": cmd_nuvem_baixar, "youtube-teste": cmd_youtube_teste,
-               "cookies": cmd_cookies, "pauta": cmd_pauta}
+               "cookies": cmd_cookies, "pauta": cmd_pauta, "filtro": cmd_filtro,
+               "relatorias": cmd_relatorias}
     return funcoes[a.cmd](a)
 
 

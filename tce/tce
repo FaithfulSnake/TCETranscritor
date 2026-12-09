@@ -550,6 +550,48 @@ EOF
   esac
 }
 
+cmd_filtro() {
+  checar_instalacao
+  case "${1:-}" in
+    mostrar|ver|lista) motor filtro; return ;;
+    apagar|limpar|remover|tirar) shift; motor filtro --apagar "${1:-tudo}"; return ;;
+    ajuda|help)
+      cat <<EOF
+FILTROS - aviso quando um processo relatado se encaixar no que você pedir
+
+  tce filtro "contas de governo desaprovadas"     salva um filtro (escreva do seu jeito)
+  tce filtro                                      mostra os filtros e pede um novo
+  tce filtro apagar 2                             apaga o filtro 2 (ou: tce filtro apagar tudo)
+  tce relatorias [TXT]                            processos relatados e votos de um TXT pronto
+
+Exemplos: "contas de gestão da câmara regulares ou irregulares",
+"representações procedentes com multa", "recursos não providos", "contas de governo de Caxias".
+Durante a live o TCE separa cada processo relatado (número, tipo, município, exercício) e o
+voto do relator; quando um se encaixar: aviso no painel (botão Filtros), notificação e,
+no fim do TXT, a lista dos processos relatados e o que bateu com cada filtro.
+Dá para pôr filtro no meio da live (no painel ou em outra sessão do Termux).
+EOF
+      return ;;
+  esac
+  if [ $# -gt 0 ]; then motor filtro "$@"; return; fi
+  motor filtro
+  local texto=""
+  read -r -p "Filtro novo (Enter para sair): " texto || true
+  [ -n "$texto" ] && motor filtro "$texto"
+  return 0
+}
+
+cmd_relatorias() {
+  checar_instalacao
+  if [ -n "${1:-}" ] && [ "${1#-}" = "$1" ]; then
+    local arq; arq="$(limpar_caminho "$1")"; shift
+    [ -f "$arq" ] || { falha "Arquivo não encontrado: $arq"; return 1; }
+    motor relatorias "$arq" "$@"
+  else
+    motor relatorias "$@"
+  fi
+}
+
 cmd_painel() {  # reabre no navegador a página da transcrição em andamento
   local url=""
   [ -s "$TCE_DADOS/painel_url" ] && url="$(head -1 "$TCE_DADOS/painel_url")"
@@ -663,6 +705,8 @@ TCE Transcritor - transcrição de lives e vídeos (offline, grátis)
   tce nuvem-configurar    liga a nuvem (uma vez só)
   tce nuvem-baixar        baixa o TXT mais recente que a nuvem terminou
   tce pauta [ARQUIVO]     salva a pauta: aviso quando cada processo for citado na live
+  tce filtro "TEXTO"      aviso quando um processo relatado se encaixar (ex.: contas de governo desaprovadas)
+  tce relatorias [TXT]    processos relatados e votos de um TXT pronto (e o que bateu nos filtros)
   tce painel              abre de novo o texto ao vivo no navegador
   tce cookies             usa a sua conta do YouTube (resolve robô/idade de vez)
   tce velocidade          mede a velocidade dos modelos neste $APARELHO
@@ -692,6 +736,8 @@ cmd_menu() {
     echo "  5) ARQUIVO   - áudio/vídeo que está no $APARELHO"
     echo "  6) FIEL      - refazer a última live gravada"
     echo "  7) PAUTA     - processos da sessão (aviso quando cada um for citado)"
+    echo "  F) FILTROS   - aviso quando um processo relatado se encaixar (ex.: contas desaprovadas)"
+    echo "  R) RELATORIAS - processos relatados e votos do último TXT"
     echo "  8) CONTA     - resolver 'não é um robô' / 'confirme sua idade' do YouTube"
     echo "  9) Atualizar"
     echo " 10) Diagnóstico (testa o YouTube neste $APARELHO)"
@@ -707,6 +753,8 @@ cmd_menu() {
       5) cmd_arquivo ;;
       6) cmd_fiel ;;
       7) cmd_pauta ;;
+      f|F) cmd_filtro ;;
+      r|R) cmd_relatorias ;;
       8) cmd_cookies ;;
       9) cmd_atualizar ;;
       10) cmd_diagnostico ;;
@@ -738,6 +786,8 @@ case "$cmd" in
   reparar)                    cmd_reparar ;;
   diagnostico|diagnóstico)    cmd_diagnostico ;;
   pauta)                      cmd_pauta "$@" ;;
+  filtro|filtros)             cmd_filtro "$@" ;;
+  relatorias|relatoria|processos) cmd_relatorias "$@" ;;
   painel)                     cmd_painel ;;
   cookies|conta|login)        cmd_cookies "$@" ;;
   link)                       cmd_link "$@" ;;

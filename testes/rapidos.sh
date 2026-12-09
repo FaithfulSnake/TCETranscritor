@@ -36,6 +36,8 @@ echo "== A. live com pauta; YouTube barra a consulta da situação e diz 'acabou
 A="$T/a"; mkdir -p "$A"
 "$PY" "$MOTOR" pauta "$RAIZ/testes/pauta-exemplo.txt" --dados "$A/dados" > "$A/pauta.log" 2>&1
 checar "pauta carregada (4 processos)" grep -q "4 processo" "$A/pauta.log"
+"$PY" "$MOTOR" filtro "contas da câmara regulares com ressalvas" --dados "$A/dados" > "$A/filtro.log" 2>&1
+checar "filtro salvo" grep -q "Filtro salvo" "$A/filtro.log"
 # 3 conexões de 25 s; 1ª consulta da situação barrada; 2ª diz "not_live" por engano
 # shellcheck disable=SC2046
 FALSO_AUDIO="$T/audio.m4a" FALSO_TRECHOS="25,25,25" FALSO_ESTADO="$A/falso" \
@@ -62,6 +64,8 @@ checar "avisou o processo 4517/2025" grep -q ">>> PAUTA (CERTEZA ALTA): processo
 checar "marca [PAUTA] no TXT" grep -q "^\[[0-9:]*\] \[PAUTA: processo 2.345/2025 citado aqui" "$h"
 checar "não confundiu R\$ 2.345,00 com processo" test "$(grep -c '>>> PAUTA.*2.345/2025' "$A/saida.log")" -eq 1
 checar "resumo da pauta no fim do TXT" grep -q "PROCESSOS DA PAUTA" "$h"
+checar "filtro avisou o voto do processo 2.345/2025" grep -q '>>> FILTRO "contas da câmara regulares com ressalvas": processo 2.345/2025' "$A/saida.log"
+checar "processos relatados no fim do TXT" grep -q "Proc. 2.345/2025: Regular com ressalvas" "$h"
 checar "marcou a queda de conexão" grep -q "conexão com a live caiu" "$h"
 checar "sem erro interno" sem_traceback "$A/saida.log"
 

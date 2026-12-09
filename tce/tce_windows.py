@@ -421,6 +421,45 @@ Também dá para colar a pauta no painel (botão Pauta) durante a live.""")
     return 0
 
 
+def cmd_filtro(args):
+    if args and args[0] in ("mostrar", "ver", "lista"):
+        return motor_rodar(["filtro"])
+    if args and args[0] in ("apagar", "limpar", "remover", "tirar"):
+        return motor_rodar(["filtro", "--apagar", args[1] if len(args) > 1 else "tudo"])
+    if args and args[0] in ("ajuda", "help"):
+        print("""FILTROS - aviso quando um processo relatado se encaixar no que você pedir
+  tce filtro "contas de governo desaprovadas"   salva um filtro (escreva do seu jeito)
+  tce filtro                                    mostra os filtros e pede um novo
+  tce filtro apagar 2                           apaga o filtro 2 (ou: tce filtro apagar tudo)
+  tce relatorias [TXT]                          processos relatados e votos de um TXT pronto
+Exemplos: "contas de gestão da câmara regulares ou irregulares",
+"representações procedentes com multa", "recursos não providos".
+Durante a live o TCE separa cada processo relatado e o voto do relator; quando um
+se encaixar: aviso no painel (botão Filtros) e, no fim do TXT, a lista do que bateu.""")
+        return 0
+    if args:
+        return motor_rodar(["filtro"] + args)
+    titulo("FILTROS")
+    motor_rodar(["filtro"])
+    try:
+        texto = input("Filtro novo (Enter para sair): ").strip()
+    except EOFError:
+        texto = ""
+    if texto:
+        return motor_rodar(["filtro", texto])
+    return 0
+
+
+def cmd_relatorias(args):
+    if args and not args[0].startswith("-"):
+        arq = os.path.expanduser(args[0].strip('"'))
+        if not os.path.isfile(arq):
+            print(f"Arquivo não encontrado: {arq}")
+            return 1
+        return motor_rodar(["relatorias", arq] + args[1:])
+    return motor_rodar(["relatorias"] + args)
+
+
 def cmd_painel(args):
     url = "http://127.0.0.1:8765/"
     try:
@@ -491,6 +530,8 @@ def cmd_ajuda(args):
   tce nuvem-configurar    liga a nuvem (uma vez só)
   tce nuvem-baixar        baixa o TXT mais recente que a nuvem terminou
   tce pauta [ARQUIVO]     salva a pauta: aviso quando cada processo for citado na live
+  tce filtro "TEXTO"      aviso quando um processo relatado se encaixar (ex.: "contas de governo desaprovadas")
+  tce relatorias [TXT]    processos relatados e voto do relator de um TXT pronto
   tce painel              abre de novo o texto ao vivo no navegador
   tce cookies             usa a sua conta do YouTube (resolve robô/idade de vez)
   tce velocidade          mede a velocidade dos modelos neste computador
@@ -514,6 +555,8 @@ def cmd_menu(args):
               ("NUVEM     - transcrição integral no GitHub", cmd_nuvem),
               ("FIEL      - refazer a última live gravada", cmd_fiel),
               ("PAUTA     - processos da sessão (aviso quando cada um for citado)", cmd_pauta),
+              ("FILTROS   - aviso por tipo/resultado (ex.: contas de governo desaprovadas)", cmd_filtro),
+              ("RELATORIAS - processos relatados e votos de um TXT pronto", cmd_relatorias),
               ("CONTA     - resolver 'não é um robô' / 'confirme sua idade' do YouTube", cmd_cookies),
               ("Diagnóstico (testa o YouTube neste computador)", cmd_diagnostico),
               ("Abrir a pasta dos TXT", cmd_pasta),
@@ -551,7 +594,9 @@ COMANDOS = {
     "baixar": cmd_nuvem_baixar, "velocidade": cmd_velocidade,
     "teste": cmd_velocidade, "modelos": cmd_modelos, "diagnostico": cmd_diagnostico,
     "diagnóstico": cmd_diagnostico, "atualizar": cmd_atualizar, "pasta": cmd_pasta,
-    "pauta": cmd_pauta, "painel": cmd_painel, "cookies": cmd_cookies, "conta": cmd_cookies,
+    "pauta": cmd_pauta, "filtro": cmd_filtro, "filtros": cmd_filtro,
+    "relatorias": cmd_relatorias, "relatoria": cmd_relatorias, "processos": cmd_relatorias,
+    "painel": cmd_painel, "cookies": cmd_cookies, "conta": cmd_cookies,
     "ajuda": cmd_ajuda, "help": cmd_ajuda, "-h": cmd_ajuda, "--help": cmd_ajuda,
 }
 

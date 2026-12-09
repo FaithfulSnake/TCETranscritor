@@ -110,6 +110,7 @@ Ao começar o AO VIVO, o navegador do celular abre sozinho em `http://127.0.0.1:
 - o texto chegando a cada ~25 s, com o horário, a busca (**Buscar**) e o tamanho da letra;
 - o vídeo da live em cima (botão **Vídeo** liga/desliga);
 - o aviso grande de **processo da pauta sendo relatado** (veja abaixo), com som e vibração;
+- **Filtros**: os processos relatados até agora, com o voto, e os que bateram com os seus filtros;
 - **⋯** > Copiar todo o texto / Baixar o TXT.
 
 Para ver o app do YouTube e o texto ao mesmo tempo, use a **tela dividida** do Android
@@ -138,6 +139,29 @@ sobrando** (relator enrolado ou erro da transcrição), usando o ano, a palavra 
 nome do município/responsável da pauta como confirmação. Valores em reais e "julgou 2.345
 processos" não disparam aviso. Cada aviso diz a força da pista: **certeza alta**,
 **provável** ou **talvez** (discreto, sem som). A pauta salva vale por 7 dias.
+
+### Filtros: aviso por tipo de processo e resultado
+Escreva do seu jeito o que você quer acompanhar, antes ou durante a live:
+
+- no painel, botão **Filtros** > escreva e toque em Adicionar;
+- ou `tce filtro "contas de governo desaprovadas"`.
+
+Exemplos que ele entende: "contas anuais de governo desaprovadas", "contas de gestão da
+câmara municipal regulares ou irregulares", "representações procedentes com multa",
+"recursos não providos", "contas de governo de Caxias", "processos que pediram vista".
+
+Durante a sessão o TCE separa cada processo relatado (número, tipo, câmara/prefeitura,
+município, exercício) e o que aconteceu: o parecer do Ministério Público e da unidade
+técnica aparecem como **indício**, o voto do relator ("é como voto") como **resultado**, e
+"todos aprovados na forma relatada" marca **aprovado pelo plenário**. Vista e retirada de
+pauta também entram. Quando um processo se encaixa num filtro: aviso no painel (com som
+quando é o voto), notificação no Termux:API e, no fim do TXT, a lista **PROCESSOS
+RELATADOS** e o que bateu com cada filtro, com o horário para conferir no vídeo.
+
+Para uma sessão que já foi transcrita: `tce relatorias` (o TXT mais recente) ou
+`tce relatorias ARQUIVO.txt --filtro "contas de governo desaprovadas"`. `tce filtro`
+mostra os filtros salvos; `tce filtro apagar 2` (ou `apagar tudo`) apaga. É leitura
+automática do que foi falado: confira no vídeo antes de citar.
 
 ### Sessão gravada (live que já terminou ou qualquer vídeo)
 Compartilhar > Termux > **2 (FIEL)** no celular, ou **3 (NUVEM)** para ficar pronto mais rápido.
@@ -171,6 +195,8 @@ Link:   https://www.youtube.com/watch?v=...
 | `tce legenda LINK` | legenda do YouTube em TXT |
 | `tce arquivo` | vídeo ou áudio que já está no celular: mostra os mais recentes para escolher pelo número (ou: arquivo > Compartilhar > Termux > EDIT) |
 | `tce pauta [ARQUIVO]` | salva a pauta da sessão (aviso quando cada processo for citado); `tce pauta mostrar` / `apagar` |
+| `tce filtro "TEXTO"` | aviso quando um processo relatado se encaixar (ex.: "contas de governo desaprovadas"); `tce filtro` mostra / `tce filtro apagar N` |
+| `tce relatorias [TXT]` | processos relatados e voto do relator de um TXT pronto (`--filtro "..."`) |
 | `tce painel` | abre de novo o texto ao vivo no navegador |
 | `tce cookies` | usa a sua conta do YouTube (resolve "não é um robô" e "confirme sua idade") |
 | `tce diagnostico` | testa cada jeito de acesso ao YouTube neste celular |
@@ -265,6 +291,7 @@ conectar passa a usar a conta sozinha, na próxima tentativa.
 | `Sign in to confirm you're not a bot` ou `confirm your age` | o TCE já insiste sozinho; para resolver de vez, `tce cookies` ([Conta do YouTube](#conta-do-youtube-robô-e-idade)). Também ajuda trocar Wi-Fi/dados móveis |
 | O painel não abriu | `tce painel` (ou digite `127.0.0.1:8765` no navegador) |
 | O aviso da pauta não apareceu | `tce pauta mostrar` confere se a pauta está salva e se os números foram reconhecidos (formato `1234/2025`) |
+| O filtro não avisou | `tce filtro` mostra como ele foi entendido; `tce relatorias` mostra o que foi identificado em cada processo do TXT |
 | `Illegal instruction` ou erro estranho do whisper | `tce reparar` |
 | `[Process completed (signal 9)]` ou o Termux fechou sozinho | bateria **sem restrições** para o Termux e não feche a sessão do Termux; no Android 14+, Opções do desenvolvedor > *Desativar restrições de processos filhos*. Depois, rode o mesmo comando: ele continua de onde parou |
 | Não acho o TXT | `tce pasta` mostra onde está (normalmente Download/TCE-Transcricoes) |

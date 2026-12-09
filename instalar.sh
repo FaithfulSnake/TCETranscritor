@@ -18,6 +18,8 @@ REPO_URL="${TCE_REPO_URL:-https://github.com/FaithfulSnake/TCETranscritor}"
 WHISPER_VERSAO="${TCE_WHISPER_VERSAO:-v1.9.5}"
 TCE_DADOS="${TCE_DADOS:-$HOME/.local/share/tce}"
 TCE_APP="$TCE_DADOS/app"
+# a versão em teste do yt-dlp (nightly) recebe as correções do YouTube dias antes da estável
+YTDLP_PACOTE="yt-dlp[default]>=2026.12.6.dev0"
 MODELOS_PEDIDOS="${TCE_MODELOS:-small turbo}"
 CONFIG="$HOME/.config/tce/config"
 
@@ -144,7 +146,8 @@ instalar_pacotes() {
 instalar_ytdlp() {
   passo "yt-dlp (pega o áudio direto do YouTube)"
   if eh_termux; then
-    python -m pip install -U --quiet "yt-dlp[default]" 2>&1 | tail -3 \
+    python -m pip install -U --quiet --disable-pip-version-check "$YTDLP_PACOTE" \
+      || python -m pip install -U --quiet "yt-dlp[default]" \
       || python -m pip install -U --quiet yt-dlp yt-dlp-ejs \
       || morrer "falha ao instalar o yt-dlp"
   elif eh_mac; then
@@ -161,7 +164,9 @@ instalar_ytdlp() {
         || morrer "falha ao preparar o Python"
     fi
     ok "Python $("$TCE_DADOS/venv/bin/python" -c 'import platform; print(platform.python_version())')"
-    "$uv" pip install --quiet --python "$TCE_DADOS/venv/bin/python" -U "yt-dlp[default]" numpy \
+    "$uv" pip install --quiet --python "$TCE_DADOS/venv/bin/python" -U --prerelease if-necessary-or-explicit \
+      "$YTDLP_PACOTE" numpy \
+      || "$uv" pip install --quiet --python "$TCE_DADOS/venv/bin/python" -U "yt-dlp[default]" numpy \
       || morrer "falha ao instalar o yt-dlp"
     if [ ! -x "$TCE_DADOS/bin/deno" ]; then
       local arq_deno=x86_64; mac_arm && arq_deno=aarch64
@@ -177,7 +182,8 @@ instalar_ytdlp() {
     if [ ! -x "$TCE_DADOS/venv/bin/python" ]; then
       python3 -m venv "$TCE_DADOS/venv" || morrer "falha ao criar o ambiente Python (instale python3-venv)"
     fi
-    "$TCE_DADOS/venv/bin/python" -m pip install -U --quiet "yt-dlp[default]" || morrer "falha ao instalar o yt-dlp"
+    "$TCE_DADOS/venv/bin/python" -m pip install -U --quiet "$YTDLP_PACOTE" \
+      || "$TCE_DADOS/venv/bin/python" -m pip install -U --quiet "yt-dlp[default]" || morrer "falha ao instalar o yt-dlp"
     "$TCE_DADOS/venv/bin/python" -m pip install --quiet numpy >/dev/null 2>&1 || true
   fi
   # o YouTube exige um "motor" de JavaScript: deno (padrão) ou node

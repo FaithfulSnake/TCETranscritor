@@ -2,8 +2,9 @@
 """Testes rápidos do motor, sem YouTube e sem whisper de verdade (rodam em segundos).
 
 Uso: python3 testes/unidade.py [tce/motor.py]
-Cobre: detector de processos da pauta, classificação dos erros do YouTube, troca de
-"jeitos" de acesso (yt-dlp falso), situação da live barrada, e o painel no navegador.
+Cobre: detector de processos da pauta, filtros e relatorias (o que foi decidido em cada
+processo), classificação dos erros do YouTube, troca de "jeitos" de acesso (yt-dlp falso),
+situação da live barrada, e o painel no navegador.
 """
 import http.client
 import importlib.util
@@ -230,9 +231,141 @@ except RuntimeError as e:
     checar("gravada: download barrado troca de jeito até baixar", False, str(e))
 
 # ---------------------------------------------------------------------------
+print("== filtros: entender o pedido escrito do jeito da pessoa")
+CASOS_FILTRO = [
+    ("quero que você veja todos os processos com contas anuais de governo desaprovados",
+     {"naturezas": ["contas_governo"], "resultados": ["desaprovacao"], "palavras": []}),
+    ("contas anuais de Câmara Municipal de gestores com contas regulares ou irregulares",
+     {"naturezas": ["contas_gestao"], "entes": ["camara"], "palavras": [],
+      "resultados": ["irregular", "regular", "regular_ressalvas"]}),
+    ("representações procedentes com multa",
+     {"naturezas": ["representacao"], "multa": True, "resultados": ["parcialmente_procedente", "procedente"]}),
+    ("recursos não providos", {"naturezas": ["recurso"], "resultados": ["nao_provimento"]}),
+    ("contas de governo de Caxias", {"naturezas": ["contas_governo"], "palavras": ["caxias"]}),
+    ("processos que pediram vista", {"resultados": ["vista"], "palavras": []}),
+    ("contas da prefeitura de 2023 irregulares", {"entes": ["prefeitura"], "exercicio": "2023",
+                                                 "resultados": ["irregular"]}),
+    ("processo 3858/2025", {"num": "3858", "ano": "2025"}),
+]
+for texto, esperado in CASOS_FILTRO:
+    f = m.interpretar_filtro(texto)
+    errado = {k: f[k] for k, v in esperado.items() if f[k] != v}
+    checar(f"filtro: {texto[:60]}", not errado and not m.filtro_vazio(f), f"{errado} -> {m.descrever_filtro(f)}")
+checar("texto sem sentido não vira filtro", m.filtro_vazio(m.interpretar_filtro("bom dia xyz")))
+
+print("== números de processo do jeito que o Whisper escreve")
+for texto, esperado in [("processo 3858 de 2025,", [("3858", "2025")]),
+                        ("processo 3278-25 da", [("3278", "2025")]),
+                        ("processo 3407-2025-2024 contas", [("3407", "2025")]),
+                        ("processo 230, 2024 de", [("230", "2024")]),
+                        ("processos 3333 de 2025 e 4444 de 2025 foram", [("3333", "2025"), ("4444", "2025")]),
+                        ("processo 78 91, barra 25.", [("7891", "2025")]),
+                        ("processo 69 63/2020, recurso", [("6963", "2020")]),
+                        ("processo, o de numero 3923, a auditoria", [("3923", "")])]:
+    i = texto.index(" ")
+    lidos = [(n, a) for n, a, _ in m._ler_numeros(texto, i)]
+    checar(f"'{texto}' -> {esperado}", lidos == esperado, lidos)
+
+print("== relatorias: separar os processos do jeito que são chamados")
+rf = m.Relatorias("")
+with open(os.path.join(RAIZ, "testes", "falas.txt"), encoding="utf-8") as _f:
+    rf.analisar([(i * 8, linha) for i, linha in enumerate(_f.read().splitlines())])
+checar("'o de número 4.517 de 2025' e 'vamos agora ao processo 78 91, barra 25'",
+       [x["rotulo"] for x in rf.lista] == ["2345/2025", "4517/2025", "7891/2025"], [x["rotulo"] for x in rf.lista])
+checar("'O relator vota pela regularidade com ressalvas' = voto do relator",
+       rf.lista and rf.lista[0]["resultado"] == "regular_ressalvas" and rf.lista[0]["res_classe"] == "relator",
+       rf.lista and (rf.lista[0]["resultado"], rf.lista[0]["res_classe"]))
+checar("o 2345/2025 não pega a natureza dos processos seguintes",
+       rf.lista and rf.lista[0]["naturezas"] == ["contas_gestao"], rf.lista and rf.lista[0]["naturezas"])
+
+print("== relatorias: o que aconteceu em cada processo (sessão falada de exemplo)")
+SESSAO = [
+    (10, "Bom dia a todos. Declaro aberta a sessão ordinária do pleno."),
+    (60, "Processo número 2345 de 2025, prestação de contas anual de governo do município de Bacabal, "
+         "exercício 2024. Relator conselheiro João Jorge."),
+    (90, "O Ministério Público de Contas opinou pela desaprovação das contas."),
+    (120, "Diante do exposto, voto propondo ao plenário emitir parecer prévio pela desaprovação das contas. "
+          "É como voto."),
+    (180, "Próximo processo. Processo 4567 de 2024, prestação de contas anual de gestores da Câmara Municipal "
+          "de Caxias, exercício 2023."),
+    (210, "Voto no sentido de julgar irregulares as contas, aplicando multa de 5 mil reais ao responsável. "
+          "É como voto."),
+    (260, "Processo 1111 de 2025, representação contra a prefeitura de Imperatriz."),
+    (280, "Senhor presidente, peço vista do processo."),
+    (330, "Considerando todos aprovados na forma relatada."),
+    (360, "Os processos 3333 de 2025 e 4444 de 2025 foram retirados de pauta."),
+    (400, "Processo 5555 de 2025, recurso de reconsideração interposto contra o parecer prévio que recomendou "
+          "a desaprovação das contas de governo de Codó, exercício 2021."),
+    (430, "Voto pelo conhecimento e não provimento do recurso, mantendo-se a decisão recorrida. É como voto."),
+    (470, "Processo 6666 de 2025, prestação de contas anual de governo do município de Pinheiro, exercício 2023."),
+    (500, "O relator vota pela aprovação com ressalvas das contas. É o voto."),
+    (530, "Considerando todos aprovados na forma relatada."),
+]
+rel = m.Relatorias(os.path.join(d, "filtros.json"))
+fg, _ = rel.adicionar_filtro("contas de governo desaprovadas")
+fc, _ = rel.adicionar_filtro("contas de gestão da câmara regulares ou irregulares")
+eventos = []
+for par in SESSAO:
+    eventos += [(par[0], ev) for ev in rel.analisar([par])]
+por_num = {r["num"]: r for r in rel.lista}
+checar("separa os 7 processos (inclusive os 2 retirados de pauta)",
+       sorted(por_num) == ["1111", "2345", "3333", "4444", "4567", "5555", "6666"], sorted(por_num))
+r = por_num.get("2345", {})
+checar("2345/2025: contas de governo, Bacabal, exercício 2024",
+       r.get("naturezas") == ["contas_governo"] and r.get("municipio") == "Bacabal" and r.get("exercicio") == "2024",
+       r and (r["naturezas"], r["municipio"], r["exercicio"]))
+checar("2345/2025: desaprovação pelo voto do relator, aprovado pelo plenário",
+       r.get("resultado") == "desaprovacao" and r.get("res_classe") == "relator" and r.get("proclamado"),
+       r and (r["resultado"], r["res_classe"], r["proclamado"]))
+niveis = [(t, ev["nivel"]) for t, ev in eventos if ev["num"] == "2345"]
+checar("aviso cresce: começou (1) -> parecer do MP (2) -> voto (3)", niveis == [(60, 1), (90, 2), (120, 3)], niveis)
+r = por_num.get("4567", {})
+checar("4567/2024: câmara, irregular, multa de R$ 5 mil",
+       r.get("ente") == "camara" and r.get("resultado") == "irregular" and r.get("multa_valor") == "R$ 5 mil",
+       r and (r["ente"], r["resultado"], r["multa_valor"]))
+checar("1111/2025: pedido de vista (não conta como aprovado)",
+       por_num.get("1111", {}).get("situacao") == "vista" and not por_num["1111"]["proclamado"])
+checar("3333 e 4444: retirados de pauta", all(por_num.get(n, {}).get("situacao") == "retirado" for n in ("3333", "4444")))
+r = por_num.get("5555", {})
+checar("recurso: o resultado é o do recurso (não provido), não a decisão recorrida",
+       r.get("resultado") == "nao_provimento" and "recurso" in r.get("naturezas", []), r and r["resultado"])
+checar("recurso: a decisão recorrida não dispara aviso de voto de desaprovação",
+       not any(ev["num"] == "5555" and ev["nivel"] == 3 for _, ev in eventos))
+r = por_num.get("6666", {})
+checar("6666/2025: aprovação com ressalvas", r.get("resultado") == "aprovacao_ressalvas", r and r["resultado"])
+checar("filtro de governo desaprovadas acha só o 2345", [x["rotulo"] for x, n in rel.achados(fg) if n == 3] == ["2345/2025"],
+       [(x["rotulo"], n) for x, n in rel.achados(fg)])
+checar("filtro da câmara acha só o 4567", [x["rotulo"] for x, n in rel.achados(fc) if n == 3] == ["4567/2024"],
+       [(x["rotulo"], n) for x, n in rel.achados(fc)])
+linhas = "\n".join(m.linhas_relatorias(rel))
+checar("lista no fim do TXT", "PROCESSOS RELATADOS" in linhas and "Proc. 2345/2025: Desaprovação" in linhas
+       and "FILTROS:" in linhas and "4567/2024 [00:03:30] Irregular" in linhas, linhas[-600:])
+# filtro posto depois: acha o que já foi relatado
+f3, antigos = rel.adicionar_filtro("contas de governo aprovadas com ressalvas")
+checar("filtro novo no meio da live acha o que já foi relatado",
+       [ev["rotulo"] for ev in antigos if ev["nivel"] == 3] == ["6666/2025"], [(e["rotulo"], e["nivel"]) for e in antigos])
+checar("os filtros ficam salvos", len(m.Filtros(os.path.join(d, "filtros.json")).lista) == 3)
+checar("apagar filtro pelo número", rel.remover_filtro("3") == 1 and len(rel.filtros.lista) == 2)
+
+# sessão real (35ª do Pleno, 02/12/2026): os votos que conferimos ouvindo o vídeo
+real = [c for c in os.listdir(os.path.join(RAIZ, "transcricoes")) if c.startswith("35")] \
+    if os.path.isdir(os.path.join(RAIZ, "transcricoes")) else []
+if real:
+    rr = m.Relatorias("")
+    rr.analisar(m.paragrafos_txt(os.path.join(RAIZ, "transcricoes", real[0])), silencioso=True)
+    pn = {x["rotulo"]: x for x in rr.lista}
+    for rot, res in [("3858/2025", "aprovacao_ressalvas"), ("3313/2025", "irregular"), ("2478/2021", "vista")]:
+        checar(f"sessão real: {rot} = {res}", pn.get(rot, {}).get("resultado") == res, pn.get(rot, {}).get("resultado"))
+    checar("sessão real: mais de 80 processos separados", len(rr.lista) > 80, len(rr.lista))
+else:
+    print("  (sem as transcrições reais: pulei a sessão de verdade)")
+
+# ---------------------------------------------------------------------------
 print("== painel no navegador")
 pp = m.Pauta(os.path.join(d, "painel.json"))
-painel = m.Painel("Sessão teste", "https://www.youtube.com/watch?v=falso123", "falso123", "aovivo", "", 18765, pp)
+relp = m.Relatorias(os.path.join(d, "filtros-painel.json"))
+painel = m.Painel("Sessão teste", "https://www.youtube.com/watch?v=falso123", "falso123", "aovivo", "", 18765, pp,
+                  relp)
 url = painel.iniciar()
 checar("painel abriu", url.startswith("http://127.0.0.1:"), url)
 porta = int(url.rsplit(":", 1)[1].strip("/"))
@@ -265,6 +398,30 @@ j = json.loads(pedir("GET", "/api?desde=0")[1])
 checar("pauta nova procura no que já foi falado e avisa",
        any(a["rotulo"] == "789/2026" and a["forca"] == "forte" for a in j["alertas"]), j["alertas"])
 checar("a pauta aparece no painel", j["pauta"] and len(j["pauta"]["itens"]) == 5)
+relp.analisar(SESSAO[:4])
+painel.atualizar()
+st, _ = pedir("POST", "/filtro", "contas de governo desaprovadas".encode())
+checar("filtro sem o cabeçalho do painel é recusado", st == 403)
+st, corpo = pedir("POST", "/filtro", "contas de governo desaprovadas".encode(), {"X-TCE": "1", "Origin": url.rstrip("/")})
+jf = json.loads(corpo) if st == 200 else {}
+checar("filtro enviado pelo painel acha o processo já votado", jf.get("ok") and jf.get("achados") == 1, corpo)
+st, corpo = pedir("POST", "/filtro", "bom dia xyz".encode(), {"X-TCE": "1", "Origin": url.rstrip("/")})
+checar("filtro que não dá para entender volta explicação",
+       st == 400 and "entendi" in json.loads(corpo).get("erro", ""), (st, corpo))
+j = json.loads(pedir("GET", "/api?desde=0&rv=-1")[1])
+rj = j.get("relatorias") or {}
+checar("o painel recebe os processos relatados e os filtros",
+       [x["rotulo"] for x in rj.get("itens", [])] == ["2345/2025"] and len(rj.get("filtros", [])) == 1
+       and rj["filtros"][0]["achados"][0]["nivel"] == 3, rj)
+checar("aviso do filtro aparece no painel",
+       any(a.get("tipo") == "filtro" and a["rotulo"] == "2345/2025" and a["nivel"] == 3 for a in j["alertas"]), j["alertas"])
+j2 = json.loads(pedir("GET", f"/api?desde=0&rv={rj.get('v')}")[1])
+checar("sem mudança, o painel não recebe a lista de novo", "relatorias" not in j2)
+fid = rj["filtros"][0]["id"] if rj.get("filtros") else ""
+st, corpo = pedir("POST", f"/filtro/apagar?id={fid}", b"", {"X-TCE": "1", "Origin": url.rstrip("/")})
+j = json.loads(pedir("GET", "/api?desde=0&rv=-1")[1])
+checar("apagar o filtro pelo painel tira o filtro e o aviso",
+       st == 200 and not j["relatorias"]["filtros"] and not any(a.get("tipo") == "filtro" for a in j["alertas"]), corpo)
 painel.encerrar(espera=0)
 
 # o JavaScript do painel não tem erro de sintaxe

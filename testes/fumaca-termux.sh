@@ -8,6 +8,8 @@
 #   5) tce gravada VIDEO_CURTO   (download + transcrição)
 # Uso: bash testes/fumaca-termux.sh "LIVE1 LIVE2 ..." VIDEO_TCE
 # Obs.: o GitHub é um "datacenter"; o YouTube desconfia mais dele do que de um celular.
+# Se o YouTube barrar o GitHub ("não sou um robô"), o teste confere o COMPORTAMENTO em vez
+# do texto: avisa e insiste sozinho, não trava, o Ctrl+C salva e sai, sem erro interno.
 set -uo pipefail
 LIVES="$1"
 VIDEO_TCE="$2"
@@ -58,7 +60,8 @@ echo "  usando: $LIVE"
   done ) &
 vigia=$!
 inicio=$(date +%s)
-timeout -s INT 240 tce aovivo "$LIVE" > "$S/4-aovivo.log" 2>&1
+# Ctrl+C depois de 4 min; se não sair em 60 s depois do Ctrl+C, é morto (saída 137 = travou)
+timeout -k 60 -s INT 240 tce aovivo "$LIVE" > "$S/4-aovivo.log" 2>&1
 rc=$?
 kill "$vigia" 2>/dev/null; wait "$vigia" 2>/dev/null
 echo "  (rodou $(( $(date +%s) - inicio )) s, saída $rc)"
@@ -69,21 +72,40 @@ h="$(ls -t "$pasta"/*"AO VIVO.txt" "$HOME"/TCE-Transcricoes/*"AO VIVO.txt" 2>/de
 [ -n "$h" ] && cp "$h" "$S/"
 n="$(paragrafos "$h")"
 api="$(python -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["pars"]))' "$S/4-painel-api.json" 2>/dev/null || echo 0)"
-checar "TXT AO VIVO criado" test -s "$h"
-checar "texto da live transcrito ($n parágrafos)" test "$n" -ge 2
-checar "painel no navegador entregou o texto ($api parágrafos)" test "$api" -ge 1
+barrado=0
+if [ "$n" -lt 2 ] && grep -q -E "não quis mostrar os dados|ainda não liberou o áudio|Sign in to confirm|not a bot" \
+    "$S/4-aovivo.log"; then
+  barrado=1
+fi
+checar "Ctrl+C parou a live sem travar (saída $rc)" test "$rc" -ne 137
 checar "sem erro interno" bash -c "! grep -q Traceback \"$S/4-aovivo.log\""
+checar "painel no navegador respondeu durante a live" test -s "$S/4-painel-api.json"
+if [ "$barrado" = 1 ]; then
+  echo "  AVISO: o YouTube barrou este IP do GitHub (datacenter). Conferindo o comportamento:"
+  checar "avisou e continuou tentando sozinho" grep -q -E "insistir sozinho|continuo tentando sozinho" "$S/4-aovivo.log"
+  checar "o Ctrl+C salvou e saiu com a mensagem certa" grep -q -E "Interrompido|Pronto! TXT salvo" "$S/4-aovivo.log"
+else
+  checar "TXT AO VIVO criado" test -s "$h"
+  checar "texto da live transcrito ($n parágrafos)" test "$n" -ge 2
+  checar "painel no navegador entregou o texto ($api parágrafos)" test "$api" -ge 1
+fi
 
 echo "== 5. vídeo gravado curto (download + transcrição)"
-timeout 1200 tce gravada "$VIDEO_CURTO" > "$S/5-gravada.log" 2>&1
+timeout -k 60 1200 tce gravada "$VIDEO_CURTO" > "$S/5-gravada.log" 2>&1
 rc=$?
 cat "$S/5-gravada.log"
 g="$(find "$pasta" "$HOME/TCE-Transcricoes" -maxdepth 1 -name '*.txt' ! -name '*AO VIVO*' \
       -newer "$S/4-aovivo.log" 2>/dev/null | head -1)"
 [ -n "$g" ] && cp "$g" "$S/"
-checar "gravada terminou (saída $rc)" test "$rc" -eq 0
-checar "TXT da gravada com texto" test "$(paragrafos "$g")" -ge 1
 checar "sem erro interno" bash -c "! grep -q Traceback \"$S/5-gravada.log\""
+checar "gravada não travou (saída $rc)" test "$rc" -ne 124 -a "$rc" -ne 137
+if [ "$rc" -ne 0 ] && grep -q -E "robô|not a bot|Sign in to confirm|tce cookies" "$S/5-gravada.log"; then
+  echo "  AVISO: o YouTube barrou o download neste IP do GitHub. Conferindo o comportamento:"
+  checar "explicou e indicou 'tce cookies'" grep -q "tce cookies" "$S/5-gravada.log"
+else
+  checar "gravada terminou (saída $rc)" test "$rc" -eq 0
+  checar "TXT da gravada com texto" test "$(paragrafos "$g")" -ge 1
+fi
 
 echo
 if [ "$falhas" -gt 0 ]; then echo "SMOKE TEST: $falhas FALHA(S)"; exit 1; fi
