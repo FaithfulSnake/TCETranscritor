@@ -54,7 +54,7 @@ jobs:
         run: |
           npm install --no-save --no-audit --no-fund --silent playwright@1.49.1
           npx playwright install --with-deps chromium >/dev/null
-          NAVEGADOR_TELAS=/tmp/simulados python3 testes/navegador.py
+          NAVEGADOR_CANAL=chrome NAVEGADOR_TELAS=/tmp/simulados python3 testes/navegador.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -67,8 +67,13 @@ p1 = m.Painel("32ª Sessão Ordinária do Pleno", "https://www.youtube.com/watch
 u1 = p1.iniciar()
 
 
+sinal_live = os.path.join(d, "live_aberta")
+
+
 def alimentar():
-    time.sleep(3)            # a página abre vazia ("aguardando o primeiro trecho")
+    fim = time.time() + 120  # a página abre vazia ("aguardando o primeiro trecho"); o texto
+    while not os.path.exists(sinal_live) and time.time() < fim:   # só vem depois que ela abriu
+        time.sleep(0.2)
     for t, tx in SESSAO:
         pars = [(t, tx)]
         av = pauta.analisar(pars)
@@ -99,7 +104,7 @@ p2.definir_assuntos(m.assuntos(aud, fim=360))
 p2.atualizar(transcrito=m.hms(aud[-1][0]), pronto=True)
 
 # 4. sessão longa de verdade (35ª, ~4 h): o painel não pode ficar lento no celular
-urls = {"live": u1, "audiencia": u2}
+urls = {"live": u1, "audiencia": u2, "sinal_live": sinal_live}
 p3 = None
 real = sorted(x for x in os.listdir(os.path.join(RAIZ, "transcricoes")) if x.startswith("35"))
 if real:
@@ -185,7 +190,9 @@ print(r.stdout, end="")
 if r.stderr.strip():
     print(r.stderr[-2000:])
 falhas_py = 0
-if video_live is not None and "vtaqui" in urls:
+if video_live is not None and "vtaqui" in urls and video_live.vezes == 0:
+    print("  (download extra do vídeo: PULADO, o navegador não tocou o vídeo)")
+elif video_live is not None and "vtaqui" in urls:
     fim = time.time() + 15
     while video_live.ligado() and time.time() < fim:   # fechou o vídeo: o download extra para
         time.sleep(0.5)

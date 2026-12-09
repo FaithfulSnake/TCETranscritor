@@ -4476,7 +4476,9 @@ function mostraAlerta(a, chamar){
 }
 function chama(){
   if(guarda.get("som", "1") !== "1") return;
-  try{navigator.vibrate && navigator.vibrate([350, 150, 350])}catch(e){}
+  // o navegador só deixa vibrar depois que a pessoa tocou na página (senão reclama no console)
+  try{if(navigator.vibrate && (!navigator.userActivation || navigator.userActivation.hasBeenActive))
+    navigator.vibrate([350, 150, 350])}catch(e){}
   try{
     audio = audio || new (window.AudioContext || window.webkitAudioContext)();
     const t0 = audio.currentTime;

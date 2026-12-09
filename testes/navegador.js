@@ -168,12 +168,21 @@ async function testaVideoErros(b) {
 }
 
 (async () => {
-  const b = await chromium.launch();
+  // NAVEGADOR_CANAL=chrome: o Google Chrome instalado (toca H.264, como o do celular);
+  // se não abrir, fica com o Chromium do Playwright
+  let b = null;
+  if (process.env.NAVEGADOR_CANAL) {
+    b = await chromium.launch({ channel: process.env.NAVEGADOR_CANAL }).catch(e => {
+      console.log('  (' + process.env.NAVEGADOR_CANAL + ' não abriu; uso o Chromium do Playwright)'); return null; });
+  }
+  if (!b) b = await chromium.launch();
+  console.log('  navegador: ' + b.version());
   try {
     console.log('== painel de live do TCE: a página abre vazia e o texto vai chegando');
     const { pg, erros } = await abrir(b, urls.live);
     await pg.waitForTimeout(1500);
     checar('abre vazia, esperando o primeiro trecho', await visivel(pg, '#vazio'));
+    require('fs').writeFileSync(urls.sinal_live, '1');   // agora o texto pode começar a chegar
     await pg.waitForFunction(() => document.querySelectorAll('.par:not(.aviso)').length >= 7, null, { timeout: 30000 }).catch(() => {});
     await pg.waitForTimeout(2500);
     checar('os 7 trechos chegaram sozinhos', await conta(pg, '.par:not(.aviso)') === 7, await conta(pg, '.par:not(.aviso)'));
