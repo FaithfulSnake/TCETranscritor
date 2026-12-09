@@ -20,6 +20,12 @@ for f in yt-dlp-falso whisper-falso; do
 done
 ffmpeg -nostdin -loglevel error -y -f lavfi -i "sine=frequency=300:duration=90" -c:a aac "$T/audio.m4a"
 URL="https://www.youtube.com/watch?v=falso123"
+# imagem de teste da live, para o vídeo pelo painel (precisa do ffmpeg com libx264)
+VIDEO_TS=""
+if ffmpeg -nostdin -loglevel error -y -f lavfi -i "testsrc=size=320x180:rate=15" -f lavfi -i "sine=frequency=440" \
+     -t 6 -c:v libx264 -preset ultrafast -g 15 -pix_fmt yuv420p -c:a aac -f mpegts "$T/live.ts" 2>/dev/null; then
+  VIDEO_TS="$T/live.ts"
+fi
 falhas=0
 checar() {  # checar "descrição" comando...
   local desc="$1"; shift
@@ -71,12 +77,31 @@ checar "palavra salva" grep -q "Bacabal" "$A/palavra.log"
 # shellcheck disable=SC2046
 FALSO_AUDIO="$T/audio.m4a" FALSO_TRECHOS="25,25,25" FALSO_ESTADO="$A/falso" \
 FALSO_PRINT_BARRADO=1 FALSO_PRINT_ERRADO=2 FALSO_FALAS="$RAIZ/testes/falas.txt" FALSO_CONTADOR="$A/contador" \
-  timeout 400 "$PY" "$MOTOR" aovivo "$URL" $(comum "$A" 18801) > "$A/saida.log" 2>&1 &
+FALSO_VIDEO="$VIDEO_TS" timeout 400 "$PY" "$MOTOR" aovivo "$URL" $(comum "$A" 18801) > "$A/saida.log" 2>&1 &
 pid=$!
 api=""
+vid=""
 for _ in $(seq 1 240); do
   if grep -q "transcrito até" "$A/saida.log" 2>/dev/null; then
     api="$("$PY" -c 'import json,urllib.request; print(len(json.load(urllib.request.urlopen("http://127.0.0.1:18801/api", timeout=10))["pars"]))' 2>/dev/null)"
+    # assiste 6 s da live pelo painel enquanto a transcrição continua
+    vid="$("$PY" - <<'VIDEO'
+import time, urllib.request
+ab = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+try:
+    r = ab.open("http://127.0.0.1:18801/video.mp4", timeout=40)
+    d, t0 = b"", time.time()
+    while time.time() - t0 < 6:
+        b = r.read(4096)
+        if not b:
+            break
+        d += b
+    r.close()
+    print(len(d), d[4:8].decode("latin-1"))
+except Exception as e:
+    print(0, type(e).__name__)
+VIDEO
+)"
     break
   fi
   sleep 1
@@ -86,6 +111,11 @@ cat "$A/saida.log"
 h="$(ls "$A"/saida/*"AO VIVO.txt" 2>/dev/null | head -1)"
 checar "terminou sem erro (rc=$rc)" test "$rc" -eq 0
 checar "painel entregou o texto durante a live (${api:-0} parágrafos)" test "${api:-0}" -ge 1
+if [ -n "$VIDEO_TS" ]; then
+  checar "vídeo da live tocou pelo painel durante a transcrição ($vid)" test "${vid%% *}" -gt 10000 -a "${vid##* }" = ftyp
+else
+  echo "  (vídeo pelo painel: PULADO, ffmpeg sem libx264)"
+fi
 checar "não parou no 'acabou' falso: gravou as 3 conexões ($(segundos_pcm "$A") s)" test "$(segundos_pcm "$A")" -ge 70
 checar "TXT ao vivo criado" test -s "$h"
 checar "avisou o processo 2.345/2025 (por extenso)" grep -q ">>> PAUTA (CERTEZA ALTA): processo 2.345/2025" "$A/saida.log"

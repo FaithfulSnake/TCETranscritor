@@ -231,6 +231,108 @@ except RuntimeError as e:
     checar("gravada: download barrado troca de jeito até baixar", False, str(e))
 
 # ---------------------------------------------------------------------------
+print("== vídeo: canal que não deixa tocar fora do YouTube (como o TCE-MA)")
+import urllib.error as _ue  # noqa: E402
+import urllib.request  # noqa: E402
+_orig_urlopen = m.urllib.request.urlopen
+
+
+class _Resp:
+    status = 200
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def _abre_com(resultado):
+    def f(req, timeout=None):
+        if isinstance(resultado, Exception):
+            raise resultado
+        return _Resp()
+    return f
+
+
+try:
+    m.urllib.request.urlopen = _abre_com(None)
+    checar("canal que deixa: embed = sim", m.embed_youtube("wnp3vLdH2hw") is True)
+    m.urllib.request.urlopen = _abre_com(_ue.HTTPError("u", 401, "Unauthorized", {}, None))
+    checar("canal que não deixa (401, como o TCE-MA): embed = não", m.embed_youtube("wnp3vLdH2hw") is False)
+    m.urllib.request.urlopen = _abre_com(_ue.HTTPError("u", 404, "Not Found", {}, None))
+    checar("vídeo que o oEmbed não acha: não sei", m.embed_youtube("wnp3vLdH2hw") is None)
+    m.urllib.request.urlopen = _abre_com(_ue.URLError("sem rede"))
+    checar("sem rede: não sei (e não trava)", m.embed_youtube("wnp3vLdH2hw") is None)
+finally:
+    m.urllib.request.urlopen = _orig_urlopen
+checar("código que não é do YouTube: não pergunta", m.embed_youtube("") is None and m.embed_youtube("arquivo.mp4") is None)
+# a captura não usa o player embutido: mesmo com o "web_embedded" barrado, acha outro jeito
+yt, _ = youtube(FALSO_SEM_EMBED="1", FALSO_EXIGE="tv_downgraded")
+try:
+    info = yt.info("https://www.youtube.com/watch?v=falso123", rodadas=1)
+    checar("canal que bloqueia o embed: os dados do vídeo vêm por outro jeito", yt.ordem[yt.i][0] == "tv", yt.ordem[yt.i])
+except RuntimeError as e:
+    checar("canal que bloqueia o embed: os dados do vídeo vêm por outro jeito", False, str(e))
+checar("e o bloqueio do embed não é tratado como erro definitivo", yt.ultimo_tipo != "definitivo", yt.ultimo_tipo)
+# o painel descobre sozinho que o canal bloqueia e oferece a live pelo Taqui
+_orig_embed = m.embed_youtube
+m.embed_youtube = lambda vid: False
+try:
+    pv = m.Painel("Live bloqueada", "https://www.youtube.com/watch?v=falso123", "falso123", "aovivo", "", 18960)
+    uv = pv.iniciar()
+    fim_t = time.time() + 5
+    while pv.info["embed"] is None and time.time() < fim_t:
+        time.sleep(0.05)
+    checar("painel descobre que o canal bloqueia o player", pv.info["embed"] is False, pv.info)
+    checar("sem o vídeo pelo Taqui ligado: local = não", pv.info["local"] is False)
+    ff = shutil.which("ffmpeg")
+    ts = os.path.join(tempfile.mkdtemp(), "live.ts")
+    x264 = bool(ff) and subprocess.run(
+        [ff, "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=15",
+         "-f", "lavfi", "-i", "sine=frequency=440", "-t", "4", "-c:v", "libx264", "-preset", "ultrafast", "-g", "15",
+         "-pix_fmt", "yuv420p", "-c:a", "aac", "-f", "mpegts", ts], capture_output=True).returncode == 0
+    if not x264:
+        print("  (vídeo pelo Taqui: PULADO, ffmpeg sem libx264 neste computador)")
+    else:
+        ytv, pastav = youtube(FALSO_VIDEO=ts)
+        vv = m.VideoAoVivo(ytv, "https://www.youtube.com/watch?v=falso123", ff, os.path.join(pastav, "video.log"))
+        pv.definir_video_live(vv)
+        checar("com o vídeo pelo Taqui: local = sim", pv.info["local"] is True)
+        ab = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        r = ab.open(uv + "video.mp4", timeout=40)
+        dados, t0 = b"", time.time()
+        while time.time() - t0 < 12 and len(dados) < 20000:
+            b = r.read(4096)
+            if not b:
+                break
+            dados += b
+        checar("vídeo pelo Taqui: chega um MP4 (ftyp) enquanto a live passa", dados[4:8] == b"ftyp" and len(dados) > 5000,
+               (len(dados), dados[4:8]))
+        checar("e o ffmpeg só troca a embalagem (o yt-dlp e o ffmpeg estão ligados)", vv.ligado())
+        saida_mp4 = os.path.join(pastav, "v.mp4")
+        open(saida_mp4, "wb").write(dados)
+        fp = shutil.which("ffprobe")
+        if fp:
+            cods = subprocess.run([fp, "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0", saida_mp4],
+                                  capture_output=True, text=True).stdout.split()
+            checar("o MP4 tem imagem (h264) e som (aac)", "h264" in cods and "aac" in cods, cods)
+        r.close()
+        fim_t = time.time() + 10
+        while vv.ligado() and time.time() < fim_t:
+            time.sleep(0.2)
+        checar("fechou o vídeo: o download extra para sozinho", not vv.ligado())
+        try:
+            ab.open(urllib.request.Request(uv + "video.mp4", headers={"Range": "bytes=500-"}), timeout=10)
+            checar("pedido de pular para o meio (ao vivo não dá): recusado", False)
+        except urllib.error.HTTPError as e:
+            checar("pedido de pular para o meio (ao vivo não dá): recusado", e.code == 416, e.code)
+        checar("e não liga o vídeo à toa", not vv.ligado())
+    pv.encerrar(0)
+finally:
+    m.embed_youtube = _orig_embed
+
+# ---------------------------------------------------------------------------
 print("== filtros: entender o pedido escrito do jeito da pessoa")
 CASOS_FILTRO = [
     ("quero que você veja todos os processos com contas anuais de governo desaprovados",

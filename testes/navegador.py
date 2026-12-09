@@ -6,6 +6,9 @@ pega erro de JavaScript que só aparece com a página rodando (o --check do node
   2. audiência pronta (perfil geral): palavras, assuntos e nada do TCE na tela
   3. palavra nova posta pelo próprio painel (botão Filtros > Palavras)
   4. sessão de ~4 h de verdade (35ª) num celular 4x mais lento: abre rápido e não trava
+  5. vídeo: canal que não deixa tocar fora do YouTube (como o TCE-MA) -> a live toca pelo
+     próprio Taqui; player do YouTube com erro -> cartão com "Abrir no YouTube"; vídeo
+     gravado -> tocar no horário abre o vídeo naquele ponto
 
 Precisa de node com o pacote playwright e o Chromium; sem eles, avisa e não falha.
 Uso: python3 testes/navegador.py [tce/motor.py]
@@ -31,6 +34,9 @@ tem_pw = node and subprocess.run([node, "-e", "require('playwright')"], capture_
 if not tem_pw:
     print("  (PULADO: node com playwright não instalado neste computador)")
     sys.exit(0)
+
+# vídeo: o "YouTube" de verdade não entra no teste (o navegador.js também finge a API do player)
+m.embed_youtube = lambda vid: {"bloq0000001": False, "gravad00001": False}.get(vid)
 
 # o erro que a página engolir (try/catch do 'puxa') vai para o console, e o teste vê
 m.PAINEL_HTML = m.PAINEL_HTML.replace("      falhas++;", "      falhas++; console.error('ERRO puxa: ' + e + ' ' + e.stack);", 1)
@@ -128,14 +134,60 @@ if real:
 
     threading.Thread(target=alimentar_longa, daemon=True).start()
 
+# 5. vídeo
+tem_x264 = False
+ff = shutil.which("ffmpeg")
+if ff:
+    ts = os.path.join(d, "live.ts")
+    tem_x264 = subprocess.run([ff, "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                               "testsrc=size=320x180:rate=15", "-f", "lavfi", "-i", "sine=frequency=440",
+                               "-t", "6", "-c:v", "libx264", "-preset", "ultrafast", "-g", "15", "-pix_fmt",
+                               "yuv420p", "-c:a", "aac", "-f", "mpegts", ts], capture_output=True).returncode == 0
+video_live = None
+paineis_video = []
+if tem_x264:
+    os.environ.update(FALSO_VIDEO=ts, FALSO_ESTADO=os.path.join(d, "yt.estado"), TCE_SEM_ATUALIZAR="1")
+    yt = m.YouTube(os.path.join(RAIZ, "testes", "yt-dlp-falso"), d, "", atualizar=False)
+    video_live = m.VideoAoVivo(yt, "https://www.youtube.com/watch?v=bloq0000001", ff, os.path.join(d, "video.log"))
+    pv = m.Painel("Live com o vídeo bloqueado pelo canal", "https://www.youtube.com/watch?v=bloq0000001",
+                  "bloq0000001", "aovivo", "", 18914)
+    urls["vtaqui"] = pv.iniciar()
+    pv.definir_video_live(video_live)
+    pv.adicionar([(10, "Bom dia. Declaro aberta a sessão.")])
+    pv.atualizar(transcrito="00:00:10", atraso="00:00:20", gravando=True)
+    paineis_video.append(pv)
+else:
+    print("  (vídeo pelo Taqui: PULADO, ffmpeg sem libx264 neste computador)")
+pe = m.Painel("Live: player do YouTube dá erro", "https://www.youtube.com/watch?v=bloq0000002",
+              "bloq0000002", "aovivo", "", 18915)
+urls["verro"] = pe.iniciar()
+pe.adicionar([(10, "Bom dia.")])
+pe.atualizar(transcrito="00:00:10", gravando=True)
+pg8 = m.Painel("Sessão gravada", "https://www.youtube.com/watch?v=gravad00001", "gravad00001", "arquivo", "", 18916)
+urls["vgravada"] = pg8.iniciar()
+pg8.adicionar([(0, "Abertura da sessão."), (60, "Primeiro processo da pauta."), (125, "Segundo processo.")])
+pg8.atualizar(transcrito="00:02:05", pronto=True)
+paineis_video += [pe, pg8]
+
 r = subprocess.run([node, os.path.join(RAIZ, "testes", "navegador.js"), json.dumps(urls)],
                    capture_output=True, text=True, timeout=300,
                    env={**os.environ, "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"})
 print(r.stdout, end="")
 if r.stderr.strip():
     print(r.stderr[-2000:])
+falhas_py = 0
+if video_live is not None and "vtaqui" in urls:
+    fim = time.time() + 15
+    while video_live.ligado() and time.time() < fim:   # fechou o vídeo: o download extra para
+        time.sleep(0.5)
+    ok = video_live.vezes >= 1 and not video_live.ligado()
+    print(("  OK    " if ok else "  FALHA ") + "vídeo fechado no painel: o download extra parou sozinho"
+          + ("" if ok else f"  -> vezes={video_live.vezes} ligado={video_live.ligado()}"))
+    falhas_py += 0 if ok else 1
+for pv in paineis_video:
+    pv.encerrar(0)
 p1.encerrar(0)
 p2.encerrar(0)
 if p3 is not None:
     p3.encerrar(0)
-sys.exit(r.returncode)
+sys.exit(r.returncode or (1 if falhas_py else 0))

@@ -7,8 +7,23 @@ function checar(desc, cond, detalhe) {
   if (cond) console.log('  OK    ' + desc);
   else { console.log('  FALHA ' + desc + (detalhe !== undefined ? '  -> ' + JSON.stringify(detalhe) : '')); falhas++; }
 }
+// O YouTube de verdade fica fora do teste: a API do player é fingida (o vídeo com "bloq" no
+// código dá o erro 150, como o canal do TCE-MA) e qualquer outra página dele vem em branco.
+const API_FALSA = `window.YT = {Player: function (id, o) {
+  const alvo = document.getElementById(id), f = document.createElement('iframe');
+  f.id = id; f.src = 'about:blank'; f.dataset.falso = o.videoId; alvo.replaceWith(f);
+  this.seekTo = t => { window.__seek = t; }; this.playVideo = () => {};
+  if (/bloq/.test(o.videoId)) setTimeout(() => o.events.onError({ data: 150 }), 300);
+}};
+setTimeout(() => window.onYouTubeIframeAPIReady && window.onYouTubeIframeAPIReady(), 10);`;
+async function youtubeFalso(ctx) {
+  await ctx.route(/^https:\/\/www\.youtube\.com\//, r => r.request().url().includes('/iframe_api')
+    ? r.fulfill({ contentType: 'text/javascript', body: API_FALSA })
+    : r.fulfill({ contentType: 'text/html', body: '<p>YouTube</p>' }));
+}
 async function abrir(b, url) {
   const ctx = await b.newContext({ ...devices['Pixel 7'] });
+  await youtubeFalso(ctx);
   const pg = await ctx.newPage();
   const erros = [];
   pg.on('pageerror', e => erros.push(String(e)));
@@ -24,6 +39,7 @@ const conta = (pg, sel) => pg.$$eval(sel, els => els.length);
 async function sessaoLonga(b) {
   console.log('== sessão de ~4 h de verdade (35ª) num celular 4x mais lento');
   const ctx = await b.newContext({ ...devices['Pixel 7'] });
+  await youtubeFalso(ctx);
   const pg = await ctx.newPage();
   const cdp = await ctx.newCDPSession(pg);
   await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
@@ -64,6 +80,78 @@ async function sessaoLonga(b) {
   checar('sem erro de JavaScript', erros.length === 0, erros);
   if (telas) await pg.screenshot({ path: telas + '/painel-sessao-longa.png' });
   await ctx.close();
+}
+
+// o vídeo junto com o texto, também quando o canal não deixa tocar fora do YouTube
+async function testaVideo(b) {
+  console.log('== vídeo: player do YouTube quando o canal deixa');
+  const l = await abrir(b, urls.live);
+  await l.pg.waitForTimeout(1500);
+  checar('live comum: player do YouTube no alto', await conta(l.pg, '#caixa iframe[data-falso="falso123"]') === 1);
+  await l.pg.context().close();
+
+  if (urls.vtaqui) {
+    console.log('== vídeo: canal que não deixa tocar fora do YouTube (como o TCE-MA) -> a live pelo Taqui');
+    const { pg, erros } = await abrir(b, urls.vtaqui);
+    await pg.waitForSelector('#vAssistir', { timeout: 15000 }).catch(() => {});
+    checar('em vez da tela preta: aviso curto e botão "Assistir a live aqui"', await visivel(pg, '#vAssistir'),
+      await pg.textContent('#caixa'));
+    checar('o aviso diz que o canal bloqueia e que o Taqui mostra a live', /não deixa.*Taqui mostra a live/.test(await pg.textContent('#caixa')));
+    checar('e o link para o app do YouTube', await pg.getAttribute('#caixa a.vLink', 'href') === 'https://www.youtube.com/watch?v=bloq0000001');
+    if (telas) await pg.screenshot({ path: telas + '/video-bloqueado.png' });
+    const h264 = await pg.evaluate(() => document.createElement('video').canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"'));
+    if (!h264) {
+      console.log('  (tocar o vídeo: PULADO, este Chromium não toca H.264; no celular o Chrome toca)');
+      await pg.context().close();
+      return testaVideoErros(b);
+    }
+    await pg.click('#vAssistir');
+    const tocou = await pg.waitForFunction(() => { const v = document.querySelector('#vTaqui'); return v && v.currentTime > 1.5; },
+      null, { timeout: 45000 }).then(() => true).catch(() => false);
+    checar('a live toca no painel (vídeo pelo Taqui)', tocou, await pg.$eval('#vTaqui', v => ({ t: v.currentTime, rs: v.readyState, err: v.error && v.error.code })).catch(e => String(e)));
+    checar('com imagem de verdade (320x180)', await pg.$eval('#vTaqui', v => v.videoWidth).catch(() => 0) === 320);
+    checar('e o texto continua aparecendo embaixo', await conta(pg, '.par:not(.aviso)') === 1);
+    if (telas) await pg.screenshot({ path: telas + '/video-pelo-taqui.png' });
+    checar('botão "janela flutuante" aparece', await visivel(pg, '#vPip'));
+    await pg.click('#vPip'); await pg.waitForTimeout(1000);
+    checar('janela flutuante: o vídeo sai do painel e flutua', await pg.evaluate(() => document.pictureInPictureElement
+      && document.pictureInPictureElement.id === 'vTaqui'));
+    const altPip = await pg.$eval('#video', d => d.getBoundingClientRect().height);
+    checar('e o espaço do vídeo no painel encolhe (sobra tela para o texto)', altPip < 80, altPip);
+    if (telas) await pg.screenshot({ path: telas + '/video-flutuando.png' });
+    await pg.click('#vPip'); await pg.waitForTimeout(800);
+    checar('"trazer de volta" devolve o vídeo ao painel', await pg.evaluate(() => !document.pictureInPictureElement));
+    await pg.click('#btVideo'); await pg.waitForTimeout(500);
+    checar('botão Vídeo esconde e desliga o vídeo', !(await visivel(pg, '#video')) && await conta(pg, '#vTaqui') === 0);
+    checar('sem erro de JavaScript', erros.length === 0, erros);
+    await pg.context().close();
+  }
+
+  return testaVideoErros(b);
+}
+
+async function testaVideoErros(b) {
+  console.log('== vídeo: player do YouTube dá erro -> cartão com "Abrir no YouTube"');
+  const e = await abrir(b, urls.verro);
+  await e.pg.waitForSelector('.vAviso', { timeout: 15000 }).catch(() => {});
+  checar('erro do player vira aviso curto (não fica a tela preta)', /não deixa este vídeo tocar fora do YouTube/.test(await e.pg.textContent('#caixa')),
+    await e.pg.textContent('#caixa'));
+  checar('botão Abrir no YouTube', await e.pg.getAttribute('#caixa a.vBotao', 'href') === 'https://www.youtube.com/watch?v=bloq0000002');
+  const alt = await e.pg.$eval('#video', d => d.getBoundingClientRect().height);
+  checar('o aviso ocupa pouco espaço (menos de 1/4 da tela)', alt < 230, alt);
+  checar('sem erro de JavaScript', e.erros.length === 0, e.erros);
+  await e.pg.context().close();
+
+  console.log('== vídeo gravado de canal que bloqueia: tocar no horário abre o vídeo naquele ponto');
+  const g = await abrir(b, urls.vgravada);
+  await g.pg.waitForSelector('.vAviso', { timeout: 15000 }).catch(() => {});
+  checar('aviso explica que dá para tocar no horário', /horário de um trecho/.test(await g.pg.textContent('#caixa')), await g.pg.textContent('#caixa'));
+  const [aba] = await Promise.all([g.pg.waitForEvent('popup', { timeout: 10000 }).catch(() => null),
+    g.pg.click('.par:nth-of-type(2) > time')]);
+  const end = aba ? aba.url() : '';
+  checar('tocar em 00:01:00 abre o YouTube em 60 s', /watch\?v=gravad00001&t=60s/.test(end), end);
+  checar('sem erro de JavaScript', g.erros.length === 0, g.erros);
+  await g.pg.context().close();
 }
 
 (async () => {
@@ -128,6 +216,7 @@ async function sessaoLonga(b) {
     if (telas) await p2.screenshot({ path: telas + '/painel-audiencia.png' });
     checar('ainda sem erro de JavaScript', a.erros.length === 0, a.erros);
     if (urls.longa) await sessaoLonga(b);
+    await testaVideo(b);
   } catch (e) {
     console.log('  FALHA erro no teste: ' + e);
     falhas++;

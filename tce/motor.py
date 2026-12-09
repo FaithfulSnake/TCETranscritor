@@ -1004,6 +1004,24 @@ def info_basica_youtube(url: str) -> dict:
             "inicio_live": None, "url": link, "youtube": True}
 
 
+def embed_youtube(video: str) -> bool | None:
+    """O canal deixa este vídeo tocar dentro de outra página (o player do painel)?
+    Pergunta ao oEmbed do YouTube: 401/403 = o dono não deixa (o canal do TCE-MA é assim).
+    None = não deu para saber (sem rede, vídeo que não é do YouTube...)."""
+    if not video or not re.fullmatch(r"[A-Za-z0-9_-]{11}", video):
+        return None
+    q = urllib.parse.urlencode({"url": f"https://www.youtube.com/watch?v={video}", "format": "json"})
+    req = urllib.request.Request(f"https://www.youtube.com/oembed?{q}",
+                                 headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "pt-BR"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return r.status == 200
+    except urllib.error.HTTPError as e:
+        return False if e.code in (401, 403) else None
+    except Exception:
+        return None
+
+
 _DICA_IDADE = [0.0]
 
 
@@ -3758,8 +3776,19 @@ border-radius:8px;padding:6px 10px;font-size:14px}
 #alerta .fecha{border:0;background:none;color:var(--suave);font-size:20px;line-height:1;padding:2px 6px}
 #video{background:#000;position:sticky;top:var(--alt-cab,64px);z-index:4}
 #video .caixa{position:relative;width:100%;max-width:900px;margin:0 auto;aspect-ratio:16/9;max-height:34vh}
-#video iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
-#video .links{max-width:900px;margin:0 auto;display:flex;justify-content:flex-end;padding:2px 8px}
+#video iframe,#video video{position:absolute;inset:0;width:100%;height:100%;border:0;background:#000}
+#video.compacto .caixa{aspect-ratio:auto;max-height:none}
+#video.compacto .links{display:none}
+.vAviso{padding:10px 14px;color:#e8ecf2;font-size:15px;line-height:1.35}
+.vAviso .vTit{font-weight:600}.vAviso .fraco{color:#aab4c3;font-size:13px;margin:2px 0 8px}
+.vBotao{display:inline-block;padding:9px 16px;border-radius:10px;border:0;background:#d92d20;color:#fff;
+font-weight:600;font-size:15px;text-decoration:none;cursor:pointer}
+.vLink{color:#bcd;font-size:13px}
+#vSit{flex:1;color:#aab4c3;font-size:12px}
+#vPip{background:#2b3442;color:#fff;border:0;border-radius:8px;padding:6px 10px;font-size:13px;cursor:pointer}
+#video.flutuando .caixa{aspect-ratio:auto;height:1px;overflow:hidden}
+body.tempoLink .par>time{cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
+#video .links{max-width:900px;margin:0 auto;display:flex;justify-content:flex-end;align-items:center;gap:8px;padding:2px 8px}
 #video .links a{color:#bcd;font-size:12px}
 main{max-width:900px;margin:0 auto;padding:12px 16px 120px}
 .par{display:flex;gap:10px;padding:9px 0;border-bottom:1px solid var(--linha);font-size:var(--tam);line-height:1.55}
@@ -3869,7 +3898,7 @@ padding:8px 14px;border-radius:8px;font-size:14px;z-index:30}
   </div>
 </header>
 <div id="video" hidden><div class="caixa" id="caixa"></div>
-  <div class="links"><a id="abrirYT" href="#" target="_blank" rel="noopener">abrir no app do YouTube</a></div></div>
+  <div class="links"><span id="vSit"></span><button id="vPip" hidden>⧉ janela flutuante</button><a id="abrirYT" href="#" target="_blank" rel="noopener">abrir no app do YouTube</a></div></div>
 <main id="lista"><div id="vazio">O texto aparece aqui assim que o primeiro trecho for transcrito
 (cerca de 30 segundos depois do começo da fala).<br><br>Toque em <b>Filtros</b> para escolher palavras
 (um nome, um número, um assunto): aviso quando alguém falar.<span id="vazioPauta"><br>Em <b>Pauta</b>, cole os
@@ -4110,6 +4139,7 @@ let modoSessao = "aovivo";
 function mostraSituacao(s){
   const selo = $("#selo"), sit = $("#situacao");
   modoSessao = s.modo || "aovivo";
+  document.body.classList.toggle("tempoLink", !!info.video && modoSessao !== "aovivo");
   if(s.fim || s.pronto){selo.className = "selo ok"; selo.textContent = "concluído"}
   else if(s.modo === "aovivo" && s.gravando){selo.className = "selo vivo"; selo.textContent = "ao vivo"}
   else if(s.modo === "aovivo"){selo.className = "selo"; selo.textContent = "terminando"}
@@ -4129,25 +4159,151 @@ function mostraSituacao(s){
   for(const t of [s.aviso_conexao, s.aviso]) if(t){const a = el("div", "", t); a.style.color = "var(--atencao)"; sit.append(a)}
   ajustaCab();
 }
-function configuraVideo(){
-  if(!info.video){$("#btVideo").hidden = true; return}
-  $("#btVideo").hidden = false;
-  $("#abrirYT").href = info.link || ("https://www.youtube.com/watch?v=" + info.video);
-  ligaVideo(guarda.get("video", "1") === "1");
+// ---- vídeo ----
+// O canal do TCE-MA não deixa o player do YouTube tocar fora do site. Então: se o canal
+// deixa, o player do YouTube; senão, na live, o vídeo pelo próprio Taqui (/video.mp4, um
+// caminho separado da captura do áudio); e sempre o botão de abrir no app do YouTube.
+let ytPlayer = null, ytErro = 0, apiYT = null, jeitoAtual = "", vigiaVideo = 0;
+function linkYT(t){
+  if(!info.video) return info.link || "";
+  let u = "https://www.youtube.com/watch?v=" + encodeURIComponent(info.video);
+  if(t != null && modoSessao !== "aovivo") u += "&t=" + Math.max(0, Math.floor(t)) + "s";
+  return u;
 }
-function ligaVideo(ligar){
+function jeitoVideo(){
+  if(info.video && info.embed === true && !ytErro) return "youtube";
+  if(info.local && modoSessao === "aovivo") return "taqui";
+  if(info.video && info.embed == null && !ytErro) return "youtube";
+  return "link";
+}
+function configuraVideo(){
+  const tem = !!(info.video || info.local);
+  $("#btVideo").hidden = !tem;
+  document.body.classList.toggle("tempoLink", !!info.video && modoSessao !== "aovivo");
+  if(!tem){paraVideo(); $("#video").hidden = true; return}
+  $("#abrirYT").href = linkYT();
+  ligaVideo(guarda.get("video", "1") === "1", true);
+}
+function paraVideo(){
+  clearInterval(vigiaVideo); vigiaVideo = 0;
+  const v = $("#vTaqui"); if(v){try{v.pause(); v.removeAttribute("src"); v.load()}catch(e){}}
+  if(document.pictureInPictureElement){try{document.exitPictureInPicture()}catch(e){}}
+  $("#caixa").textContent = ""; $("#vSit").textContent = ""; $("#vPip").hidden = true;
+  $("#video").classList.remove("flutuando"); ytPlayer = null; jeitoAtual = "";
+}
+// janela flutuante (o "pop-up" do Android): o vídeo fica por cima e o texto fica livre
+$("#vPip").onclick = async () => {
+  const v = $("#vTaqui"); if(!v) return;
+  try{
+    if(document.pictureInPictureElement) await document.exitPictureInPicture();
+    else{if(v.paused) await v.play(); await v.requestPictureInPicture()}
+  }catch(e){toast("O navegador não deixou abrir a janela flutuante")}
+};
+function ligaVideo(ligar, refazer){
   $("#btVideo").setAttribute("aria-pressed", String(ligar)); $("#video").hidden = !ligar; guarda.set("video", ligar ? "1" : "0");
-  const caixa = $("#caixa");
-  if(ligar && !caixa.firstChild){
+  const jeito = jeitoVideo();
+  if(!ligar || refazer || jeito !== jeitoAtual) paraVideo();
+  if(ligar && !$("#caixa").firstChild){
+    jeitoAtual = jeito;
+    if(jeito === "youtube") criaYoutube(); else if(jeito === "taqui") criaTaqui(); else criaLink();
+  }
+  setTimeout(ajustaCab, 50);
+}
+function cartaoVideo(titulo, fraco){
+  $("#caixa").textContent = ""; $("#video").classList.add("compacto");
+  const d = el("div", "vAviso"); d.append(el("div", "vTit", titulo));
+  if(fraco) d.append(el("div", "fraco", fraco));
+  $("#caixa").append(d); return d;
+}
+function botaoYT(classe, texto){
+  const a = el("a", classe, texto); a.href = linkYT(); a.target = "_blank"; a.rel = "noopener"; return a;
+}
+function criaLink(){
+  const d = cartaoVideo(info.embed === false || ytErro === 101 || ytErro === 150
+      ? "O canal não deixa este vídeo tocar fora do YouTube." : "O vídeo não abriu aqui.",
+    "A transcrição não é afetada." + (info.video && modoSessao !== "aovivo"
+      ? " Toque no horário de um trecho para abrir o vídeo nesse ponto." : ""));
+  if(info.video) d.append(botaoYT("vBotao", "▶ Abrir no YouTube"));
+}
+function criaTaqui(){
+  const d = cartaoVideo(info.embed === false ? "O canal não deixa o player do YouTube tocar aqui, mas o Taqui mostra a live."
+      : "Assista à live aqui, junto com o texto.",
+    "Gasta internet como o YouTube (uns 300 MB por hora; melhor no Wi-Fi). Se a internet estiver fraca, feche o vídeo: a transcrição vem primeiro.");
+  const b = el("button", "vBotao", "▶ Assistir a live aqui"); b.id = "vAssistir"; b.onclick = tocaTaqui;
+  d.append(b);
+  if(info.video) d.append(" ", botaoYT("vLink", "ou abrir no app do YouTube"));
+}
+function tocaTaqui(){
+  paraVideo(); jeitoAtual = "taqui"; $("#video").classList.remove("compacto");
+  const v = document.createElement("video");
+  v.id = "vTaqui"; v.controls = true; v.playsInline = true; v.autoplay = true; v.preload = "auto";
+  v.src = "/video.mp4?n=" + Date.now();
+  $("#vSit").textContent = "ligando o vídeo da live (leva uns 20 segundos)...";
+  v.addEventListener("playing", () => {$("#vSit").textContent = "vídeo pelo Taqui";
+    $("#vPip").hidden = !(document.pictureInPictureEnabled && v.requestPictureInPicture)});
+  v.addEventListener("enterpictureinpicture", () => {$("#video").classList.add("flutuando");
+    $("#vSit").textContent = "o vídeo está na janela flutuante"; $("#vPip").textContent = "trazer de volta"; setTimeout(ajustaCab, 50)});
+  v.addEventListener("leavepictureinpicture", () => {$("#video").classList.remove("flutuando");
+    $("#vSit").textContent = "vídeo pelo Taqui"; $("#vPip").textContent = "⧉ janela flutuante"; setTimeout(ajustaCab, 50)});
+  v.addEventListener("error", () => falhaTaqui());
+  v.addEventListener("ended", () => falhaTaqui("A live parou de chegar."));
+  $("#caixa").append(v);
+  v.play().catch(() => {});
+  let ultimo = -1, parado = 0;
+  vigiaVideo = setInterval(() => {      // travou por muito tempo: liga de novo
+    if(!$("#vTaqui")){clearInterval(vigiaVideo); return}
+    if(v.paused){parado = 0; return}
+    if(v.currentTime !== ultimo){ultimo = v.currentTime; parado = 0; return}
+    parado += 5;
+    if(parado >= 60) falhaTaqui("O vídeo travou; toque de novo em Assistir.");
+  }, 5000);
+  setTimeout(ajustaCab, 50);
+}
+function falhaTaqui(msg){
+  if(!$("#vTaqui")) return;
+  paraVideo(); jeitoAtual = "taqui"; criaTaqui();
+  toast(msg || "O vídeo não carregou agora; toque de novo em Assistir");
+}
+function carregaApiYT(){
+  if(window.YT && window.YT.Player) return Promise.resolve(window.YT);
+  if(apiYT) return apiYT;
+  apiYT = new Promise((ok, falha) => {
+    const antes = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {try{if(antes) antes()}catch(e){} ok(window.YT)};
+    const sc = document.createElement("script"); sc.src = "https://www.youtube.com/iframe_api"; sc.async = true;
+    sc.onerror = () => falha(new Error("sem a API do YouTube")); document.head.append(sc);
+    setTimeout(() => falha(new Error("a API do YouTube demorou")), 15000);
+  });
+  apiYT.catch(() => {apiYT = null});
+  return apiYT;
+}
+function criaYoutube(){
+  $("#video").classList.remove("compacto");
+  const alvo = el("div"); alvo.id = "ytAlvo"; $("#caixa").append(alvo);
+  const simples = () => {      // sem a API do YouTube (rede barrou): o player comum
+    const a = document.getElementById("ytAlvo"); if(!a) return;
     const f = document.createElement("iframe");
     f.src = "https://www.youtube.com/embed/" + encodeURIComponent(info.video) + "?playsinline=1&rel=0";
     f.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen"; f.allowFullscreen = true;
     f.referrerPolicy = "strict-origin-when-cross-origin"; f.title = "Vídeo do YouTube";
-    caixa.append(f);
-  }
-  if(!ligar) caixa.textContent = "";
-  setTimeout(ajustaCab, 50);
+    a.replaceWith(f);
+  };
+  carregaApiYT().then(YT => {
+    if(!document.getElementById("ytAlvo")) return;
+    ytPlayer = new YT.Player("ytAlvo", {videoId: info.video, playerVars: {playsinline: 1, rel: 0},
+      events: {onError: e => {ytErro = (e && e.data) || 1; paraVideo(); ligaVideo(true)}}});
+  }).catch(simples);
 }
+// vídeo gravado: tocar no horário de um trecho leva o vídeo para esse ponto
+lista.addEventListener("click", e => {
+  const tm = e.target.closest(".par > time");
+  if(!tm || !info.video || modoSessao === "aovivo") return;
+  const t = parseFloat(tm.parentElement.dataset.t);
+  if(ytPlayer && ytPlayer.seekTo && jeitoAtual === "youtube" && !$("#video").hidden){
+    try{ytPlayer.seekTo(t, true); ytPlayer.playVideo(); return}catch(x){}
+  }
+  window.open(linkYT(t), "_blank", "noopener");
+});
 
 // ---- pauta e avisos ----
 function desenhaPauta(){
@@ -4364,10 +4520,15 @@ async function puxa(){
       if(j.id !== sessao || j.inicio !== pars.length){   // outra transcrição, ou o motor recomeçou
         const mudou = j.id !== sessao; sessao = j.id; pars = []; versao = -1; refazLista();
         if(mudou){info = j.info; $("#titulo").textContent = info.titulo || "Taqui"; ultimoAlerta = -1; relV = -1; palV = -1;
-          document.title = (info.titulo || "Transcrição") + " · Taqui"; $("#caixa").textContent = ""; configuraVideo()}
+          document.title = (info.titulo || "Transcrição") + " · Taqui"; $("#caixa").textContent = "";
+          modoSessao = (j.situacao && j.situacao.modo) || "aovivo"; configuraVideo()}
         if(j.inicio !== 0) continue;
       }
       versao = j.v;
+      if(j.info && (j.info.embed !== info.embed || j.info.local !== info.local)){
+        info = j.info; $("#btVideo").hidden = !(info.video || info.local); $("#abrirYT").href = linkYT();
+        if(!$("#video").hidden && !$("#vTaqui") && jeitoVideo() !== jeitoAtual) ligaVideo(true, true);
+      }
       const estavaNoFim = noFim();
       if(j.pars.length){
         if(!pars.length) lista.textContent = "";
@@ -4431,7 +4592,7 @@ $("#busca").addEventListener("input", e => {termo = e.target.value.trim(); refaz
 function tamanho(d){const t = Math.max(14, Math.min(34, parseInt(guarda.get("tam", "19")) + d));
   guarda.set("tam", t); document.documentElement.style.setProperty("--tam", t + "px")}
 $("#menor").onclick = () => tamanho(-2); $("#maior").onclick = () => tamanho(2); tamanho(0);
-$("#btVideo").onclick = () => ligaVideo($("#video").hidden);
+$("#btVideo").onclick = () => ligaVideo($("#video").hidden, false);
 $("#copiar").onclick = async () => {
   const txt = pars.map(p => "[" + p.h + "] " + p.tx).join("\n\n");
   try{await navigator.clipboard.writeText(txt); toast("Texto copiado (" + pars.length + " parágrafos)")}
@@ -4450,6 +4611,81 @@ puxa();
 """
 
 
+class VideoAoVivo:
+    """O vídeo da live tocando no próprio painel, sem o player do YouTube (o canal do TCE-MA
+    não deixa o vídeo tocar fora do site). É um caminho SEPARADO da captura do áudio:
+    outro yt-dlp (com o mesmo jeito e a mesma conta que a captura está usando) e um ffmpeg
+    que só troca a embalagem para MP4 (não recodifica), os dois com prioridade baixa.
+    Só liga quando a pessoa toca em "Assistir aqui"; se falhar, só o vídeo some: a
+    transcrição não depende dele."""
+    FORMATO = "93/92/91/94/95/b[height<=480]/w"     # 360p primeiro: leve para a rede e o celular
+
+    def __init__(self, yt, url: str, ffmpeg: str = "ffmpeg", log: str = ""):
+        self.yt, self.url, self.ffmpeg, self.log = yt, url, ffmpeg, log
+        self.lock = threading.Lock()
+        self.procs: list = []
+        self.vezes = 0
+
+    def abrir(self):
+        """Liga yt-dlp | ffmpeg e devolve o processo do ffmpeg (stdout = MP4 fragmentado)."""
+        self.fechar()
+        # prioridade baixa: a transcrição vem primeiro (nice no Termux, Linux e Mac)
+        nice = ["nice", "-n", "10"] if not WINDOWS and shutil.which("nice") else []
+        try:
+            log = open(self.log, "ab") if self.log else subprocess.DEVNULL
+        except OSError:
+            log = subprocess.DEVNULL
+        try:
+            y = subprocess.Popen(
+                [*nice, self.yt.ytdlp, "--no-playlist", "--no-part", "--quiet", "--hls-use-mpegts",
+                 "--retries", "5", "--fragment-retries", "5", *self.yt.args(),
+                 "-f", self.FORMATO, "-o", "-", self.url],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log, **SESSAO_PROPRIA)
+            f = subprocess.Popen(
+                [*nice, self.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
+                 "-c", "copy", "-bsf:a", "aac_adtstoasc", "-flush_packets", "1", "-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+                 "pipe:1"],
+                stdin=y.stdout, stdout=subprocess.PIPE, stderr=log, **SESSAO_PROPRIA)
+            y.stdout.close()
+        except Exception:  # noqa: BLE001
+            self.fechar()
+            return None
+        finally:
+            if log is not subprocess.DEVNULL:
+                log.close()
+        with self.lock:
+            self.procs = [y, f]
+            self.vezes += 1
+        return f
+
+    def fechar(self, f=None) -> None:
+        """Desliga o vídeo (todo, ou só se ainda for o mesmo que `f` abriu)."""
+        with self.lock:
+            if f is not None and f not in self.procs:
+                return
+            procs, self.procs = self.procs, []
+        for p in procs:
+            try:
+                if WINDOWS:
+                    p.kill()
+                else:
+                    os.killpg(p.pid, signal.SIGKILL)
+            except Exception:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+        for p in procs:
+            try:
+                p.wait(timeout=5)
+            except Exception:
+                pass
+
+    def ligado(self) -> bool:
+        with self.lock:
+            return any(p.poll() is None for p in self.procs)
+
+
 class Painel:
     """Página local (http://127.0.0.1:8765) que mostra a transcrição chegando, com o vídeo
     do YouTube junto, a pauta e os avisos de processo citado. Só aceita conexões do
@@ -4458,7 +4694,10 @@ class Painel:
     def __init__(self, titulo: str, link: str = "", video: str = "", modo: str = "aovivo",
                  txt: str = "", porta: int = 8765, pauta: Pauta | None = None,
                  relatorias: Relatorias | None = None, palavras: Palavras | None = None):
-        self.info = {"titulo": titulo, "link": link, "video": video}
+        # embed: o canal deixa o vídeo tocar no painel (None = ainda não sei);
+        # local: dá para ver a live pelo próprio Taqui (VideoAoVivo)
+        self.info = {"titulo": titulo, "link": link, "video": video, "embed": None, "local": False}
+        self.video_live: VideoAoVivo | None = None
         self.modo, self.txt, self.porta, self.pauta = modo, txt, porta, pauta
         self.relatorias, self.palavras = relatorias, palavras
         self.assuntos = []
@@ -4508,6 +4747,41 @@ class Painel:
             self.situacao.update(kw)
             self.versao += 1
             self.cond.notify_all()
+
+    def definir_video_live(self, v: "VideoAoVivo | None") -> None:
+        self.video_live = v
+        with self.cond:
+            self.info = {**self.info, "local": v is not None}
+        self.atualizar()
+
+    def _checar_embed(self) -> None:
+        r = embed_youtube(self.info.get("video") or "")
+        if r is not None:
+            with self.cond:
+                self.info = {**self.info, "embed": r}
+            self.atualizar()
+
+    def _mandar_video(self, pedido) -> None:
+        """GET /video.mp4: a live em MP4, saindo do ffmpeg direto para o navegador."""
+        v = self.video_live
+        f = v.abrir() if v is not None else None
+        if f is None:
+            return pedido._json(503, {"ok": False, "erro": "não consegui ligar o vídeo"})
+        try:
+            pedido.send_response(200)
+            pedido.send_header("Content-Type", "video/mp4")
+            pedido.send_header("Cache-Control", "no-store")
+            pedido.send_header("X-Content-Type-Options", "nosniff")
+            pedido.end_headers()
+            while True:
+                b = f.stdout.read1(65536)     # manda o que chegou, sem esperar juntar
+                if not b:
+                    break
+                pedido.wfile.write(b)
+        except Exception:   # a pessoa fechou o vídeo ou a página
+            pass
+        finally:
+            v.fechar(f)
 
     def reanalisar(self) -> None:
         """Pauta nova (ou trocada) no meio da live: procura também no que já foi transcrito."""
@@ -4651,6 +4925,11 @@ class Painel:
                 return host in ("127.0.0.1", "localhost", "[::1]")   # evita "DNS rebinding"
 
             def do_GET(self):
+                if urllib.parse.urlsplit(self.path).path == "/video.mp4" and self._local():
+                    rng = (self.headers.get("Range") or "bytes=0-").replace(" ", "")
+                    if not rng.startswith("bytes=0-"):   # é ao vivo: não dá para pular
+                        return self._enviar(416, b"", "text/plain")
+                    return painel._mandar_video(self)
                 if not self._local():
                     return self._enviar(403, b"proibido", "text/plain")
                 partes = urllib.parse.urlsplit(self.path)
@@ -4729,11 +5008,15 @@ class Painel:
             return ""
         threading.Thread(target=self.servidor.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.servidor.server_address[1]}/"
+        if self.info.get("video") and self.info.get("embed") is None:
+            threading.Thread(target=self._checar_embed, daemon=True).start()
         return self.url
 
     def encerrar(self, espera: float = 3.0) -> None:
         """Avisa a página que acabou e dá tempo de ela receber o aviso."""
         self.atualizar(fim=True, gravando=False)
+        if self.video_live is not None:
+            self.video_live.fechar()
         if self.servidor:
             time.sleep(espera)
             try:
@@ -5109,6 +5392,9 @@ def executar(a, fonte_fabrica, *, estado: Estado, sessao: str, titulo: str, sufi
               if quer_painel(a, ao_vivo) else None)
     if captura is not None:
         captura.painel = painel
+        if painel is not None and getattr(captura, "yt", None) is not None:
+            painel.definir_video_live(VideoAoVivo(captura.yt, captura.url, captura.ffmpeg,
+                                                  os.path.join(sessao, "video.log")))
     if ao_vivo and pauta is not None and not pauta.itens:
         avisar(">> Sem pauta. Para ser avisado quando cada processo for citado, toque em Pauta no painel"
                + (" " if painel else "\n   ") + "(ou rode antes: tce pauta ARQUIVO).")

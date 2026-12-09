@@ -117,13 +117,22 @@ Em **qualquer** transcrição (AO VIVO, FIEL, RÁPIDA, arquivo, PROCESSOS/legend
 (se fechar, `tce painel` abre de novo). É uma página que roda **só no seu celular**:
 
 - o texto chegando a cada ~25 s, com o horário, a busca (**Buscar**) e o tamanho da letra;
-- o vídeo da live em cima (botão **Vídeo** liga/desliga);
+- o vídeo em cima (botão **Vídeo** liga/desliga; veja abaixo);
 - o aviso grande de **processo da pauta sendo relatado** (veja abaixo), com som e vibração;
 - **Filtros**: os processos relatados até agora, com o voto, e os que bateram com os seus filtros;
 - **⋯** > Copiar todo o texto / Baixar o TXT.
 
-Para ver o app do YouTube e o texto ao mesmo tempo, use a **tela dividida** do Android
-(botão dos apps recentes > ícone do app > Tela dividida). A tela fica acesa enquanto o
+**Vídeo no painel.** O canal do TCE-MA não deixa os vídeos tocarem fora do YouTube, então
+o player do YouTube não funciona dentro do painel. Na live, o painel mostra **▶ Assistir a
+live aqui**: o próprio Taqui baixa a imagem da live (360p, uns 300 MB por hora; melhor no
+Wi-Fi) por um caminho **separado** da captura do áudio, com prioridade baixa no celular, e
+ela toca no painel. Se esse vídeo cair, só ele para: a transcrição continua igual. O botão
+**⧉ janela flutuante** solta o vídeo numa janelinha por cima, e o texto fica livre para rolar.
+Em canal que deixa (outras lives), aparece o player do YouTube normal. Em vídeo gravado de
+canal que bloqueia, toque no horário de um trecho para abrir o vídeo nesse ponto no YouTube.
+
+Também dá para usar a **tela dividida** do Android com o app do YouTube (botão dos apps
+recentes > ícone do app > Tela dividida). A tela fica acesa enquanto o
 painel está aberto. Para não abrir o navegador sozinho: `ABRIR_PAINEL=0` na configuração;
 para desligar o painel: `PAINEL=nao`.
 
