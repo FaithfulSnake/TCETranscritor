@@ -41,8 +41,11 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - name: Instalar ffmpeg
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+      - name: Instalar ffmpeg e yt-dlp
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+          pipx install yt-dlp >/dev/null || python3 -m pip install --quiet --user --break-system-packages -U yt-dlp
+          yt-dlp --version
       - name: Lives simuladas
         env:
           SAIDA_TESTES: /tmp/simulados

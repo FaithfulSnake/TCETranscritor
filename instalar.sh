@@ -286,7 +286,8 @@ instalar_comandos() {
 exec "$bash_bin" "$TCE_APP/tce/tce" "\$@"
 EOF
   chmod +x "$BIN_GLOBAL/tce"
-  ok "comando 'tce'"
+  cp "$BIN_GLOBAL/tce" "$BIN_GLOBAL/taqui" && chmod +x "$BIN_GLOBAL/taqui"   # 'taqui' faz o mesmo
+  ok "comandos 'tce' e 'taqui'"
 
   if eh_mac; then
     # ~/.local/bin no PATH (zsh é o padrão do Mac; no bash, sem esconder um ~/.profile existente)
@@ -368,6 +369,8 @@ AVISO_PAUTA=auto
 PAINEL=auto
 # Abrir o navegador sozinho (1) ou só mostrar o endereço (0)
 ABRIR_PAINEL=1
+# tce (sessões do TCE: pauta, processos, filtros) | geral (audiência, reunião, aula...)
+PERFIL=tce
 
 # Nuvem (GitHub Actions)
 #REPO="FaithfulSnake/TCETranscritor"

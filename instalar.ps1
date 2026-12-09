@@ -159,6 +159,7 @@ try {
         'set PYTHONUTF8=1',
         '"%~dp0py\python.exe" "%~dp0app\tce\tce_windows.py" %*'
     )
+    Copy-Item -Force $cmd (Join-Path $Base 'taqui.cmd')    # o comando 'taqui' faz o mesmo
     $caminhoUsuario = [Environment]::GetEnvironmentVariable('Path', 'User')
     if (-not $caminhoUsuario) { $caminhoUsuario = '' }
     if (($caminhoUsuario -split ';') -notcontains $Base) {
@@ -187,7 +188,9 @@ try {
             'FIEL_DEPOIS_DA_LIVE=perguntar',
             'MODELO_NUVEM=turbo',
             'PARTES_NUVEM=16',
-            '#PROMPT=Sessão do Tribunal de Contas do Estado do Maranhão. Conselheiro Fulano.'
+            '#PROMPT=Sessão do Tribunal de Contas do Estado do Maranhão. Conselheiro Fulano.',
+            '# tce (pauta, processos, filtros) ou geral (audiência, reunião, aula...)',
+            'PERFIL=tce'
         )
     }
 

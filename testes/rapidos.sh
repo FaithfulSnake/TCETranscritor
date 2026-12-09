@@ -31,6 +31,32 @@ comum() {  # comum PASTA PORTA
 }
 segundos_pcm() { "$PY" -c 'import os,sys,glob; f=glob.glob(sys.argv[1]+"/dados/sessoes/*/audio16k.pcm"); print(int(os.path.getsize(f[0])/32000) if f else 0)' "$1"; }
 sem_traceback() { ! grep -q "Traceback" "$1"; }
+vigiar_painel() {  # vigiar_painel PORTA ARQUIVO_JSON SEGUNDOS: o que o painel mostrou (máximos)
+  "$PY" - "$1" "$2" "$3" <<'VIGIA' &
+import json, sys, time, urllib.request
+porta, saida, limite = sys.argv[1], sys.argv[2], float(sys.argv[3])
+ab = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+r = {"pars": 0, "tem": None, "palavras": {}, "alertas_palavra": 0, "rel": 0}
+fim = time.time() + limite
+while time.time() < fim:
+    try:
+        j = json.load(ab.open(f"http://127.0.0.1:{porta}/api", timeout=5))
+    except Exception:
+        time.sleep(0.2)
+        continue
+    r["pars"] = max(r["pars"], len(j.get("pars") or []))
+    r["tem"] = j.get("tem", r["tem"])
+    for p in (j.get("palavras") or {}).get("lista", []):
+        r["palavras"][p["texto"]] = max(r["palavras"].get(p["texto"], 0), p["n"])
+    r["alertas_palavra"] = max(r["alertas_palavra"], sum(1 for a in j.get("alertas") or [] if a.get("tipo") == "palavra"))
+    r["rel"] = max(r["rel"], len(((j.get("relatorias") or {}).get("lista")) or []))
+    json.dump(r, open(saida, "w"))
+    time.sleep(0.3)
+VIGIA
+}
+viu() {  # viu ARQUIVO_JSON 'expressão python sobre r'
+  "$PY" -c 'import json,sys; r=json.load(open(sys.argv[1])); sys.exit(0 if eval(sys.argv[2]) else 1)' "$1" "$2" 2>/dev/null
+}
 
 echo "== A. live com pauta; YouTube barra a consulta da situação e diz 'acabou' por engano no meio"
 A="$T/a"; mkdir -p "$A"
@@ -38,6 +64,8 @@ A="$T/a"; mkdir -p "$A"
 checar "pauta carregada (4 processos)" grep -q "4 processo" "$A/pauta.log"
 "$PY" "$MOTOR" filtro "contas da câmara regulares com ressalvas" --dados "$A/dados" > "$A/filtro.log" 2>&1
 checar "filtro salvo" grep -q "Filtro salvo" "$A/filtro.log"
+"$PY" "$MOTOR" palavra "Bacabal" --dados "$A/dados" > "$A/palavra.log" 2>&1
+checar "palavra salva" grep -q "Bacabal" "$A/palavra.log"
 # 3 conexões de 25 s; 1ª consulta da situação barrada; 2ª diz "not_live" por engano
 # shellcheck disable=SC2046
 FALSO_AUDIO="$T/audio.m4a" FALSO_TRECHOS="25,25,25" FALSO_ESTADO="$A/falso" \
@@ -67,6 +95,10 @@ checar "resumo da pauta no fim do TXT" grep -q "PROCESSOS DA PAUTA" "$h"
 checar "filtro avisou o voto do processo 2.345/2025" grep -q '>>> FILTRO "contas da câmara regulares com ressalvas": processo 2.345/2025' "$A/saida.log"
 checar "processos relatados no fim do TXT" grep -q "Proc. 2.345/2025: Regular com ressalvas" "$h"
 checar "marcou a queda de conexão" grep -q "conexão com a live caiu" "$h"
+checar "avisou a palavra durante a live" grep -q '>>> PALAVRA "Bacabal"' "$A/saida.log"
+checar "palavras procuradas no fim do TXT" grep -q '"Bacabal": [0-9]* vez' "$h"
+checar "início → fim do processo no terminal" grep -q ">> #1 Proc. 2.345/2025 \[[0-9:]* → [0-9:]*" "$A/saida.log"
+checar "início → fim do processo no TXT" grep -q "#1 \[[0-9:]* → [0-9:]*, .*Proc. 2.345/2025" "$h"
 checar "sem erro interno" sem_traceback "$A/saida.log"
 
 echo "== B. YouTube barra os dados da live e a captura até o último jeito (TV)"
@@ -131,6 +163,8 @@ checar "sem erro interno" sem_traceback "$E/saida.log"
 echo "== G. vídeo gravado: PROCESSOS (legenda do YouTube) com filtro e painel"
 G="$T/g"; mkdir -p "$G"
 "$PY" "$MOTOR" filtro "contas da câmara regulares com ressalvas" --dados "$G/dados" > /dev/null 2>&1
+"$PY" "$MOTOR" palavra "João Carlos Pereira" --dados "$G/dados" > /dev/null 2>&1
+vigiar_painel 18807 "$G/painel.json" 100
 # shellcheck disable=SC2046
 FALSO_ESTADO="$G/falso" FALSO_STATUS=was_live FALSO_FALAS_LEGENDA="$RAIZ/testes/falas.txt" \
   timeout 120 "$PY" "$MOTOR" legenda "$URL" $(comum "$G" 18807) --painel sim > "$G/saida.log" 2>&1
@@ -141,6 +175,10 @@ checar "terminou sem erro (rc=$rc)" test "$rc" -eq 0
 checar "abriu o painel também no vídeo gravado" grep -q "Acompanhe no navegador" "$G/saida.log"
 checar "processos relatados e voto no TXT" grep -q "Proc. 2345/2025: Regular com ressalvas" "$g"
 checar "o filtro bateu com o processo" grep -q "2345/2025 \[[0-9:]*\] Regular com ressalvas" "$g"
+checar "início → fim de cada processo no TXT" grep -q "#2 \[[0-9:]* → [0-9:]*, .*Proc. 4517/2025" "$g"
+checar "palavra achada no vídeo gravado" grep -q '"João Carlos Pereira": 1 vez' "$g"
+wait
+checar "painel mostrou a palavra e o aviso" viu "$G/painel.json" 'r["palavras"].get("João Carlos Pereira",0)>=1 and r["alertas_palavra"]>=1'
 checar "sem erro interno" sem_traceback "$G/saida.log"
 
 echo "== D. vídeo gravado: download barrado troca de jeito"
@@ -154,6 +192,64 @@ g="$(ls "$D"/saida/*.txt 2>/dev/null | head -1)"
 checar "terminou sem erro (rc=$rc)" test "$rc" -eq 0
 checar "TXT da gravada com texto" grep -q "^\[00:0[0-9]:[0-9][0-9]\] Senhor presidente" "$g"
 checar "sem erro interno" sem_traceback "$D/saida.log"
+
+echo "== H. áudio gravado de uma AUDIÊNCIA (perfil geral): palavras, nome parecido e painel"
+H="$T/h"; mkdir -p "$H"
+for p in "licitação" "Joaquim Souza" "1234/2025" "propina"; do
+  "$PY" "$MOTOR" palavra "$p" --dados "$H/dados" >> "$H/palavra.log" 2>&1
+done
+checar "4 palavras salvas" test "$("$PY" "$MOTOR" palavra --dados "$H/dados" 2>&1 | grep -c '^ *[0-9]')" -ge 4
+cp "$T/audio.m4a" "$H/audiencia gravada.m4a"
+vigiar_painel 18808 "$H/painel.json" 100
+# shellcheck disable=SC2046
+FALSO_FALAS="$RAIZ/testes/audiencia.txt" FALSO_CONTADOR="$H/contador" \
+  timeout 300 "$PY" "$MOTOR" arquivo "$H/audiencia gravada.m4a" $(comum "$H" 18808) --perfil geral --painel sim \
+  > "$H/saida.log" 2>&1
+rc=$?
+wait
+cat "$H/saida.log"
+h="$(ls "$H"/saida/*.txt 2>/dev/null | head -1)"
+checar "terminou sem erro (rc=$rc)" test "$rc" -eq 0
+checar "TXT com o texto da audiência" grep -q "audiência de instrução" "$h"
+checar "avisou 'licitação'" grep -q '>>> PALAVRA "licitação"' "$H/saida.log"
+checar "achou o plural 'licitações'" grep -q "licitações no mesmo ano" "$h"
+checar "achou o número falado por extenso" grep -q '"1234/2025": 1 vez' "$h"
+checar "achou 'Joaquim Sousa' para 'Joaquim Souza' (parecido)" grep -q 'parecido: "joaquim sousa"' "$h"
+checar "palavra não falada aparece como não falada" grep -q '"propina": não foi falada' "$h"
+checar "perfil geral: sem pauta e sem processos do TCE" bash -c "! grep -q 'PROCESSOS RELATADOS\|PROCESSOS DA PAUTA\|>>> PAUTA' \"$h\" \"$H/saida.log\""
+checar "painel abriu" grep -q "Acompanhe no navegador" "$H/saida.log"
+checar "painel: só palavras (sem pauta/filtros do TCE)" viu "$H/painel.json" 'r["tem"]=={"pauta":False,"filtros":False,"palavras":True}'
+checar "painel mostrou as palavras achadas" viu "$H/painel.json" 'r["palavras"].get("licitação",0)>=2 and r["pars"]>=5'
+checar "sem erro interno" sem_traceback "$H/saida.log"
+
+echo "== I. vídeo gravado de OUTRO SITE (não é YouTube), baixado pelo yt-dlp de verdade"
+I="$T/i"; mkdir -p "$I/site"
+if command -v yt-dlp > /dev/null 2>&1; then
+  ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=gray:s=320x240:d=60" -f lavfi -i "sine=frequency=300:duration=60" \
+    -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest "$I/site/audiencia.mp4" 2>/dev/null \
+    || ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=gray:s=320x240:d=60" -f lavfi -i "sine=frequency=300:duration=60" \
+         -c:v mpeg4 -c:a aac -shortest "$I/site/audiencia.mp4"
+  (cd "$I/site" && exec "$PY" -m http.server 18810 --bind 127.0.0.1 > "$I/site.log" 2>&1) &
+  srv=$!
+  sleep 2
+  "$PY" "$MOTOR" palavra "licitação" --dados "$I/dados" > /dev/null 2>&1
+  # shellcheck disable=SC2046
+  NO_PROXY="127.0.0.1,localhost" no_proxy="127.0.0.1,localhost" \
+  FALSO_FALAS="$RAIZ/testes/audiencia.txt" FALSO_CONTADOR="$I/contador" \
+    timeout 400 "$PY" "$MOTOR" gravada "http://127.0.0.1:18810/audiencia.mp4" $(comum "$I" 18809) \
+    --ytdlp "$(command -v yt-dlp)" --perfil geral > "$I/saida.log" 2>&1
+  rc=$?
+  kill "$srv" 2>/dev/null; wait "$srv" 2>/dev/null
+  cat "$I/saida.log"
+  i="$(ls "$I"/saida/*.txt 2>/dev/null | head -1)"
+  checar "terminou sem erro (rc=$rc)" test "$rc" -eq 0
+  checar "baixou e transcreveu o vídeo do outro site" grep -q "audiência de instrução" "$i"
+  checar "não falou em YouTube para um link de outro site" bash -c "! grep -qi 'do youtube' \"$I/saida.log\""
+  checar "avisou a palavra" grep -q '>>> PALAVRA "licitação"' "$I/saida.log"
+  checar "sem erro interno" sem_traceback "$I/saida.log"
+else
+  echo "  (PULADO: yt-dlp não instalado neste computador)"
+fi
 
 echo
 if [ "$falhas" -gt 0 ]; then echo "FALHAS: $falhas"; exit 1; fi

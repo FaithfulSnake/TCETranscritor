@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# TCE Transcritor - comando principal (Termux/Android, Mac ou Linux).
-#   tce              -> menu
+# Taqui (o antigo TCE Transcritor) - comando principal (Termux/Android, Mac ou Linux).
+#   tce  (ou taqui)  -> menu
 #   tce ajuda        -> todos os comandos
 set -uo pipefail
 
@@ -25,6 +25,7 @@ GUARDAR_AUDIO=1
 NOTIFICAR=auto                      # notificação com o progresso: auto | 1 | 0
 AVISO_PAUTA=auto                    # notificação quando um processo da pauta é citado: auto | 1 | 0
 PAINEL=auto                         # auto (sempre) | sim | nao: painel no navegador (texto, avisos, processos)
+PERFIL=tce                          # tce (pauta, processos, filtros) | geral (audiência, reunião, aula...)
 ABRIR_PAINEL=1                      # 1: abre o navegador sozinho; 0: só mostra o endereço
 PROMPT=""
 REPO=""
@@ -83,7 +84,7 @@ export TCE_DADOS TCE_WHISPER="$WHISPER" TCE_VAD="$MODELOS_DIR/$VAD_ARQ" \
        TCE_GUARDAR_AUDIO="$GUARDAR_AUDIO" TCE_REPO="$REPO" TCE_TOKEN \
        TCE_MODELO_NUVEM="$MODELO_NUVEM" TCE_PARTES_NUVEM="$PARTES_NUVEM" \
        TCE_PAINEL="${TCE_PAINEL:-$PAINEL}" TCE_ABRIR_PAINEL="${TCE_ABRIR_PAINEL:-$ABRIR_PAINEL}" \
-       TCE_AVISO_PAUTA="${TCE_AVISO_PAUTA:-$AVISO_PAUTA}"
+       TCE_AVISO_PAUTA="${TCE_AVISO_PAUTA:-$AVISO_PAUTA}" TCE_PERFIL="${TCE_PERFIL:-$PERFIL}"
 [ -n "$PROMPT" ] && export TCE_PROMPT="$PROMPT"
 export TCE_WHISPER_EXTRA="${TCE_WHISPER_EXTRA-$WHISPER_EXTRA}"   # a variável de ambiente vale mais
 
@@ -143,8 +144,20 @@ soltar_tela() {
 }
 trap soltar_tela EXIT
 
+eh_geral() { [ "$TCE_PERFIL" = "geral" ]; }
+eh_youtube() { case "$1" in *youtu*) return 0 ;; *) return 1 ;; esac; }
+
+garantir_taqui() {  # o comando 'taqui' faz o mesmo que o 'tce'
+  command -v taqui >/dev/null 2>&1 && return 0
+  local tce_bin dir
+  tce_bin="$(command -v tce 2>/dev/null)" || return 0
+  dir="$(dirname "$tce_bin")"
+  [ -w "$dir" ] && cp "$tce_bin" "$dir/taqui" 2>/dev/null && chmod +x "$dir/taqui" 2>/dev/null
+  return 0
+}
+
 checar_instalacao() {
-  if [ ! -f "$MOTOR" ]; then falha "TCE Transcritor não está instalado em $TCE_APP. Rode o instalador."; exit 1; fi
+  if [ ! -f "$MOTOR" ]; then falha "Taqui não está instalado em $TCE_APP. Rode o instalador."; exit 1; fi
   if ! command -v "$WHISPER" >/dev/null 2>&1 && [ ! -x "$WHISPER" ]; then
     falha "whisper-cli não encontrado. Rode: tce reparar"; exit 1
   fi
@@ -164,7 +177,7 @@ ler_link() {  # pergunta o link (cola com toque longo > Colar)
     case "${r:-s}" in n|N) ;; *) link="$clip" ;; esac
   fi
   if [ -z "$link" ]; then
-    read -r -p "Cole o link do YouTube ($DICA_COLAR) e tecle Enter: " link
+    read -r -p "Cole o link (YouTube ou outro site; $DICA_COLAR) e tecle Enter: " link
   fi
   echo "$link" | tr -d '[:space:]'
 }
@@ -183,16 +196,24 @@ cmd_aovivo() {
   if [ "$rc" -eq 3 ]; then
     echo
     negrito "Este vídeo já foi gravado (não está ao vivo). O que fazer?"
-    echo "  1) PROCESSOS - processos relatados e votos em ~1 min (legenda do YouTube), no painel"
+    local padrao=1
+    if eh_youtube "$link"; then
+      if eh_geral; then echo "  1) LEGENDA   - texto em ~1 min (legenda do YouTube), no painel com as palavras"
+      else echo "  1) PROCESSOS - processos relatados e votos em ~1 min (legenda do YouTube), no painel"; fi
+    else
+      padrao=2
+    fi
     echo "  2) FIEL      - transcrição integral no $APARELHO (demora; o painel mostra tudo chegando)"
     echo "  3) NUVEM     - transcrição integral no GitHub (rápida, grátis)"
+    echo "  4) RÁPIDA    - transcrição integral no $APARELHO com o modelo $MODELO_AOVIVO"
     echo "  0) Nada"
     local r=""
-    read -r -p "Escolha [1]: " r || true
-    case "${r:-1}" in
-      1) cmd_legenda "$link" ;;
+    read -r -p "Escolha [$padrao]: " r || true
+    case "${r:-$padrao}" in
+      1) if eh_youtube "$link"; then cmd_legenda "$link"; else cmd_gravada "$link"; fi ;;
       2) cmd_gravada "$link" ;;
       3) cmd_nuvem "$link" ;;
+      4) cmd_rapida "$link" ;;
       *) return 0 ;;
     esac
     return
@@ -347,6 +368,11 @@ cmd_fiel() {
 cmd_legenda() {
   checar_instalacao
   local link="${1:-}"; [ -n "$link" ] || link="$(ler_link)"
+  if ! eh_youtube "$link"; then
+    echo "A legenda pronta só existe para vídeos do YouTube. Fazendo a transcrição RÁPIDA."
+    cmd_rapida "$link" "${@:2}"
+    return
+  fi
   titulo "LEGENDA DO YOUTUBE"
   motor legenda "$link" "${@:2}"
 }
@@ -470,6 +496,7 @@ cmd_atualizar() {
     falha "Não consegui atualizar o yt-dlp (sem internet?). Tente de novo daqui a pouco."
   fi
   echo "yt-dlp $("${TCE_YTDLP:-yt-dlp}" --version 2>/dev/null)"
+  garantir_taqui
   negrito "Atualizado. (Se o YouTube mudar algo, rodar 'tce atualizar' costuma resolver.)"
 }
 
@@ -591,6 +618,61 @@ EOF
   return 0
 }
 
+cmd_palavra() {
+  checar_instalacao
+  case "${1:-}" in
+    mostrar|ver|lista) motor palavra; return ;;
+    apagar|limpar|remover|tirar) shift; motor palavra --apagar "${1:-tudo}"; return ;;
+    ajuda|help)
+      cat <<EOF
+PALAVRAS - aviso quando alguém falar um nome, número ou assunto (qualquer vídeo ou áudio)
+
+  tce palavra "licitação"          salva uma palavra (pode pôr várias: tce palavra "multa" "Fulano")
+  tce palavra "Fulano de Tal"      nome (vale também "Fulano Tal"; escrito um pouco diferente = parecido)
+  tce palavra "1234/2025"          número (vale "mil duzentos e trinta e quatro barra vinte e cinco")
+  tce palavra "licit*"             tudo que começa com "licit" (licitação, licitante...)
+  tce palavra                      mostra as palavras e pede uma nova
+  tce palavra apagar 2             apaga a palavra 2 (ou: tce palavra apagar tudo)
+  tce analisar [TXT]               procura as palavras (e os processos) num TXT pronto
+
+Acento, maiúscula e plural não fazem diferença. Quando alguém falar: aviso no painel
+(botão Filtros) com o trecho e o horário, a palavra sublinhada no texto, notificação e, no fim
+do TXT, a lista de onde cada uma apareceu. Dá para pôr palavra no meio da transcrição (no painel).
+EOF
+      return ;;
+  esac
+  if [ $# -gt 0 ]; then motor palavra "$@"; return; fi
+  motor palavra
+  local texto=""
+  read -r -p "Palavra nova (nome, número ou assunto; Enter para sair): " texto || true
+  [ -n "$texto" ] && motor palavra "$texto"
+  return 0
+}
+
+cmd_perfil() {
+  local novo="${1:-}"
+  if [ -z "$novo" ]; then
+    echo "Perfil atual: $TCE_PERFIL"
+    echo "  tce   - sessões do TCE: pauta, processos relatados (início, fim e decisão) e filtros"
+    echo "  geral - qualquer vídeo ou áudio (audiência, reunião, aula): o texto e as palavras"
+    read -r -p "Trocar para [tce/geral, Enter mantém]: " novo || true
+    [ -n "$novo" ] || return 0
+  fi
+  case "$novo" in
+    tce|TCE) novo=tce ;;
+    geral|outro|outros|g|G) novo=geral ;;
+    *) falha "Perfil desconhecido: $novo (use: tce perfil tce  ou  tce perfil geral)"; return 1 ;;
+  esac
+  mkdir -p "$(dirname "$TCE_CONFIG")" && touch "$TCE_CONFIG"
+  if grep -q '^PERFIL=' "$TCE_CONFIG"; then
+    sed -i.bak "s/^PERFIL=.*/PERFIL=$novo/" "$TCE_CONFIG" && rm -f "$TCE_CONFIG.bak"
+  else
+    printf '\nPERFIL=%s\n' "$novo" >> "$TCE_CONFIG"
+  fi
+  PERFIL="$novo"; TCE_PERFIL="$novo"; export TCE_PERFIL
+  negrito "Perfil: $novo"
+}
+
 cmd_relatorias() {
   checar_instalacao
   if [ -n "${1:-}" ] && [ "${1#-}" = "$1" ]; then
@@ -658,7 +740,7 @@ cmd_link() {  # chamado pelo "Compartilhar > Termux"
   checar_instalacao
   titulo "Link recebido"
   echo "$link"
-  echo "Consultando o YouTube..."
+  echo "Consultando o link..."
   local info
   if ! info="$(motor info --rapido "$link" 2>&1)"; then
     echo "(o YouTube não mostrou os dados do vídeo agora; dá para começar assim mesmo:"
@@ -684,7 +766,10 @@ cmd_link() {  # chamado pelo "Compartilhar > Termux"
   echo "  2) FIEL      - transcrição integral no $APARELHO (modelo $MODELO_FIEL)"
   echo "  3) NUVEM     - transcrição integral no GitHub (rápida, grátis)"
   echo "  4) RÁPIDA    - transcrição integral no $APARELHO com o modelo $MODELO_AOVIVO"
-  echo "  5) PROCESSOS - legenda do YouTube em ~1 min + processos relatados e votos no painel"
+  if eh_youtube "$link"; then
+    if eh_geral; then echo "  5) LEGENDA   - legenda do YouTube em ~1 min, no painel com as palavras"
+    else echo "  5) PROCESSOS - legenda do YouTube em ~1 min + processos relatados e votos no painel"; fi
+  fi
   echo "  0) Cancelar"
   read -r -p "Escolha [$rec]: " op
   case "${op:-$rec}" in
@@ -699,9 +784,10 @@ cmd_link() {  # chamado pelo "Compartilhar > Termux"
 
 cmd_ajuda() {
   local DICA_AJUDA="Dica: no YouTube, toque em Compartilhar > Termux e escolha o que fazer."
-  eh_mac && DICA_AJUDA="Dica: copie o link do YouTube (Cmd+C) antes; o tce oferece usar o link copiado."
+  eh_mac && DICA_AJUDA="Dica: copie o link (Cmd+C) antes; o tce oferece usar o link copiado."
   cat <<EOF
-TCE Transcritor - transcrição de lives e vídeos (offline, grátis)
+Taqui - transcrição de lives, vídeos e áudios (offline, grátis). Perfil: $TCE_PERFIL
+(o comando taqui faz o mesmo que o tce)
 
   tce                     menu
   tce aovivo LINK         live em tempo real (texto aparece na hora)
@@ -716,7 +802,10 @@ TCE Transcritor - transcrição de lives e vídeos (offline, grátis)
   tce nuvem-baixar        baixa o TXT mais recente que a nuvem terminou
   tce pauta [ARQUIVO]     salva a pauta: aviso quando cada processo for citado na live
   tce filtro "TEXTO"      aviso quando um processo relatado se encaixar (ex.: contas de governo desaprovadas)
-  tce relatorias [TXT]    processos relatados e votos de um TXT pronto (e o que bateu nos filtros)
+  tce relatorias [TXT]    processos relatados (início, fim, decisão) de um TXT pronto e os filtros
+  tce palavra "TEXTO"     aviso quando alguém falar um nome, número ou assunto (qualquer vídeo)
+  tce analisar [TXT]      procura as palavras e os processos num TXT pronto (abre o painel)
+  tce perfil [tce|geral]  tce: sessões do TCE · geral: audiência, reunião, aula, qualquer áudio
   tce painel              abre de novo o texto ao vivo no navegador
   tce cookies             usa a sua conta do YouTube (resolve robô/idade de vez)
   tce velocidade          mede a velocidade dos modelos neste $APARELHO
@@ -737,17 +826,27 @@ cmd_menu() {
   while true; do
     echo
     negrito "=============================================="
-    negrito "  TCE Transcritor"
+    if eh_geral; then negrito "  Taqui  (perfil: geral)"; else negrito "  Taqui  (perfil: TCE)"; fi
     negrito "=============================================="
-    echo "  1) AO VIVO   - transcrever uma live agora"
+    echo "  1) AO VIVO   - transcrever uma live agora (YouTube ou outro site)"
     echo "  2) GRAVADA   - transcrição integral de um vídeo (fiel)"
     echo "  3) NUVEM     - transcrição integral rápida no GitHub"
-    echo "  4) PROCESSOS - legenda do YouTube (~1 min) + processos e votos no painel"
-    echo "  5) ARQUIVO   - áudio/vídeo que está no $APARELHO"
+    if eh_geral; then
+      echo "  4) LEGENDA   - legenda do YouTube em ~1 min, no painel"
+    else
+      echo "  4) PROCESSOS - legenda do YouTube (~1 min) + processos e votos no painel"
+    fi
+    echo "  5) ARQUIVO   - áudio/vídeo que está no $APARELHO (audiência, reunião, gravação...)"
     echo "  6) FIEL      - refazer a última live gravada"
-    echo "  7) PAUTA     - processos da sessão (aviso quando cada um for citado)"
-    echo "  F) FILTROS   - aviso quando um processo relatado se encaixar (ex.: contas desaprovadas)"
-    echo "  R) RELATORIAS - processos relatados e votos do último TXT"
+    echo "  P) PALAVRAS  - aviso quando alguém falar um nome, número ou assunto"
+    if ! eh_geral; then
+      echo "  7) PAUTA     - processos da sessão (aviso quando cada um for citado)"
+      echo "  F) FILTROS   - aviso quando um processo relatado se encaixar (ex.: contas desaprovadas)"
+      echo "  R) RELATORIAS - processos relatados (início, fim, decisão) do último TXT"
+    else
+      echo "  A) ANALISAR  - procurar as palavras no último TXT"
+    fi
+    echo "  T) PERFIL    - trocar entre TCE e geral (audiência, reunião, aula...)"
     echo "  8) CONTA     - resolver 'não é um robô' / 'confirme sua idade' do YouTube"
     echo "  9) Atualizar"
     echo " 10) Diagnóstico (testa o YouTube neste $APARELHO)"
@@ -764,7 +863,9 @@ cmd_menu() {
       6) cmd_fiel ;;
       7) cmd_pauta ;;
       f|F) cmd_filtro ;;
-      r|R) cmd_relatorias ;;
+      r|R|a|A) cmd_relatorias ;;
+      p|P) cmd_palavra ;;
+      t|T) cmd_perfil ;;
       8) cmd_cookies ;;
       9) cmd_atualizar ;;
       10) cmd_diagnostico ;;
@@ -777,6 +878,7 @@ cmd_menu() {
 }
 
 # ---------------------------------------------------------------------------
+garantir_taqui
 cmd="${1:-menu}"
 [ $# -gt 0 ] && shift
 case "$cmd" in
@@ -797,7 +899,9 @@ case "$cmd" in
   diagnostico|diagnóstico)    cmd_diagnostico ;;
   pauta)                      cmd_pauta "$@" ;;
   filtro|filtros)             cmd_filtro "$@" ;;
-  relatorias|relatoria|processos) cmd_relatorias "$@" ;;
+  relatorias|relatoria|processos|analisar) cmd_relatorias "$@" ;;
+  palavra|palavras)           cmd_palavra "$@" ;;
+  perfil)                     cmd_perfil "$@" ;;
   painel)                     cmd_painel ;;
   cookies|conta|login)        cmd_cookies "$@" ;;
   link)                       cmd_link "$@" ;;

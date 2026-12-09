@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>Instalar o TCE Transcritor</title>
+<title>Instalar o Taqui</title>
 <style>
 :root{--fundo:#f6f7f9;--cartao:#fff;--texto:#14181f;--suave:#5b6472;--linha:#e3e6eb;--marca:#0b5cad;
 --marca-texto:#fff;--codigo:#0f172a;--codigo-texto:#e2e8f0;--ok:#11823b;--aviso:#fff7e0;--aviso-borda:#f5b400}
@@ -47,9 +47,10 @@ footer{margin-top:36px;font-size:14px;color:var(--suave)}
 </head>
 <body>
 <main>
-  <h1>Instalar o TCE Transcritor</h1>
-  <p class="suave">Transcrição das sessões do TCE-MA (ao vivo e gravadas), com aviso dos processos da pauta,
-    filtros e o voto de cada relator. Grátis. Escolha onde vai instalar:</p>
+  <h1>Instalar o Taqui <small>(TCE Transcritor)</small></h1>
+  <p class="suave">Transcrição de lives, vídeos (YouTube e outros sites) e áudios gravados, como audiências,
+    com aviso das palavras que você escolher. Para as sessões do TCE-MA: aviso dos processos da pauta,
+    filtros, o voto de cada relator e o início → fim de cada processo. Grátis. Escolha onde vai instalar:</p>
 
   <div class="abas" role="tablist">
     <button class="aba" role="tab" id="aba-android" aria-controls="android" aria-selected="false">Android<small>Termux</small></button>
@@ -148,7 +149,7 @@ footer{margin-top:36px;font-size:14px;color:var(--suave)}
   else if(/Win/i.test(plat) || /Windows/i.test(ua)){ detectado = "windows"; nome = "um computador Windows"; }
   else if(/Mac/i.test(plat) || /Macintosh/i.test(ua)){ detectado = "mac"; nome = "um Mac"; }
   var aviso = document.getElementById("detectado");
-  if(nome === "iPhone/iPad"){ aviso.textContent = "iPhone e iPad não rodam o TCE Transcritor. Use um celular Android, um Windows ou um Mac."; }
+  if(nome === "iPhone/iPad"){ aviso.textContent = "iPhone e iPad não rodam o Taqui. Use um celular Android, um Windows ou um Mac."; }
   else if(detectado){ aviso.textContent = "Parece que você está em " + nome + ". Se não for este, toque em outra opção."; }
   var salvo = ""; try{ salvo = localStorage.getItem("tce-instalar-aba") || ""; }catch(e){}
   escolhe(salvo || detectado || "android", false);

@@ -463,6 +463,185 @@ checar("apagar o filtro pelo painel tira o filtro e o aviso",
        st == 200 and not j["relatorias"]["filtros"] and not any(a.get("tipo") == "filtro" for a in j["alertas"]), corpo)
 painel.encerrar(espera=0)
 
+# ---------------------------------------------------------------------------
+print("== relatorias: início e fim de cada processo (faixa no painel e no TXT)")
+rr2 = m.Relatorias("")
+rr2.analisar(SESSAO, silencioso=True)
+rr2.encerrar(560)
+pt = {x["num"]: x for x in rr2.lista}
+checar("2345/2025 começa onde foi chamado e termina onde começa o próximo",
+       pt["2345"]["t"] == 60 and pt["2345"]["fim"] == pt["4567"]["t"], (pt["2345"]["t"], pt["2345"]["fim"]))
+falados = [x for x in rr2.lista if x["_base"]]
+checar("todo processo falado tem início e fim, e o fim não vem antes do início",
+       all(x["fim"] is not None and x["fim"] >= x["t"] for x in falados),
+       [(x["rotulo"], x["t"], x["fim"]) for x in falados])
+checar("faixas em ordem e sem sobrepor",
+       all(a["fim"] <= b["t"] + 0.01 for a, b in zip(falados, falados[1:])),
+       [(x["rotulo"], x["t"], x["fim"]) for x in falados])
+checar("o último processo termina no fim da transcrição", falados[-1]["fim"] == 560, falados[-1]["fim"])
+linhas = "\n".join(m.linhas_relatorias(rr2))
+checar("TXT: '#n [início → fim, duração] Proc.'",
+       re.search(r"#\d+ \[00:01:00 → 00:\d\d:\d\d, \d+ min \d\d s\] Proc\. 2345/2025", linhas) is not None, linhas[:900])
+itens = rr2.resumo()["itens"]
+checar("painel recebe início, fim e duração de cada processo",
+       all(("fim" in it and "fim_h" in it and "dur" in it) for it in itens)
+       and any(it["fim_h"] and it["dur"] for it in itens), itens[:2])
+ao_vivo = m.Relatorias("")
+for par in SESSAO[:6]:
+    ao_vivo.analisar([par])
+checar("ao vivo: o processo em julgamento fica 'em andamento' (sem fim)",
+       ao_vivo.atual is not None and ao_vivo.atual["fim"] is None, ao_vivo.atual and ao_vivo.atual["rotulo"])
+term = ao_vivo.terminados()
+checar("ao vivo: avisa quando um processo termina (início, fim e decisão)",
+       any(x["num"] == "2345" for x in term) and all(x["fim"] is not None for x in term), [x["rotulo"] for x in term])
+if real:
+    rr3 = m.Relatorias("")
+    pars35 = m.paragrafos_txt(os.path.join(RAIZ, "transcricoes", real[0]))
+    rr3.analisar(pars35, silencioso=True)
+    rr3.encerrar(m.fim_estimado(pars35))
+    fal = [x for x in rr3.lista if x["_base"]]
+    checar("sessão real: todos os processos falados com início e fim",
+           all(x["fim"] is not None and x["fim"] >= x["t"] for x in fal), len(fal))
+    checar("sessão real: faixas em ordem e sem sobrepor",
+           all(a["fim"] <= b["t"] + 0.01 for a, b in zip(fal, fal[1:])),
+           [(a["rotulo"], a["fim"], b["rotulo"], b["t"]) for a, b in zip(fal, fal[1:]) if a["fim"] > b["t"] + 0.01][:3])
+    x = {r["rotulo"]: r for r in fal}.get("3254/2025")
+    checar("sessão real: 3254/2025 de 00:48:47 a 01:11:26", x and m.hms(x["t"]) == "00:48:47"
+           and m.hms(x["fim"]) == "01:11:26", x and (m.hms(x["t"]), m.hms(x["fim"])))
+
+# ---------------------------------------------------------------------------
+print("== palavras: aviso quando alguém falar um nome, número ou assunto")
+CASOS_PALAVRA = [
+    ("licitação", "Abertas as licitações do município.", True),
+    ("licitação", "a LICITACAO foi anulada", True),
+    ("Adriana Matos", "a advogada Adriana de Matos pediu a palavra", True),
+    ("1234/2025", "processo número mil duzentos e trinta e quatro barra dois mil e vinte e cinco", True),
+    ("1234/2025", "processo 1.234/2025", True),
+    ("1234/2025", "processo 1234 de 2025", True),
+    ("1234/2025", "o processo 1234, relator conselheiro", True),
+    ("1234/2025", "processo 1234/2024", False),
+    ("1234/2025", "processo 11234/2025", False),
+    ("processo 1234/2025", "processo nº 1234/2025", True),
+    ("licit*", "o licitante vencedor", True),
+    ("multa", "aplicação de multas", True),
+    ("multa", "muita gente aqui", False),
+    ("papel", "os papéis do processo", True),
+    ("8.666", "a lei oito mil seiscentos e sessenta e seis", True),
+    ("TCE", "o tce do maranhão", True),
+    ("Caxias", "município de Caxias do Maranhão", True),
+    ("Caxias", "falou caxiense", False),
+]
+for pal, txt, esperado in CASOS_PALAVRA:
+    p = m.interpretar_palavra(pal)
+    achou = bool(p and p["rx"].search(m.norm_busca(txt)))
+    checar(f'"{pal}" em "{txt[:40]}": {"acha" if esperado else "não acha"}', achou == esperado,
+           m.norm_busca(txt))
+checar("palavra curta demais não é aceita", m.interpretar_palavra("ab") is None and m.interpretar_palavra("  ") is None)
+PARECIDOS = [("Adriana Matos", "Adriana de Mattos pediu", True), ("Joaquim Sousa", "senhor Joaquim Souza", True),
+             ("Adriana Matos", "Adriano Mattos", False), ("prefeito", "ficou perfeito", False),
+             ("multa", "muita", False), ("contrato", "contrario", False)]
+for pal, txt, esperado in PARECIDOS:
+    p = m.interpretar_palavra(pal)
+    nb = m.norm_busca(txt)
+    par = (not p["rx"].search(nb)) and p["parecida"] and m.Palavras("")._parecida(p, nb.split())
+    checar(f'"{pal}" ~ "{txt}": {"parecido" if esperado else "não"}', bool(par) == esperado, par)
+pd = os.path.join(d, "palavras.json")
+pal = m.Palavras(pd)
+p1, _ = pal.adicionar("licitação")
+pal.adicionar("Adriana Matos")
+checar("palavras ficam salvas", [x["texto"] for x in m.Palavras(pd).lista] == ["licitação", "Adriana Matos"])
+FALAS = [(10, "Bom dia. Vamos tratar da licitação da merenda."), (40, "A licitação foi questionada."),
+         (130, "Com a palavra a advogada Adriana de Mattos."), (200, "Nova licitação em 2026."),
+         (210, "[a conexão caiu]")]
+evs = pal.analisar(FALAS)
+lic = [e for e in evs if e["palavra"] == "licitação"]
+checar("acha a palavra em cada parágrafo, com horário e trecho",
+       [e["h"] for e in lic] == ["00:00:10", "00:00:40", "00:03:20"] and "merenda" in lic[0]["trecho"],
+       [(e["h"], e["trecho"]) for e in lic])
+checar("a mesma palavra de novo em menos de 1 minuto entra na lista sem alarde",
+       [e["antigo"] for e in lic] == [False, True, False], [e["antigo"] for e in lic])
+adr = [e for e in evs if e["palavra"] == "Adriana Matos"]
+checar("nome escrito diferente vira aviso de 'parecido'",
+       len(adr) == 1 and not adr[0]["exato"] and adr[0]["forca"] == "talvez", adr)
+_, antigos = pal.adicionar("merenda")
+checar("palavra nova no meio acha o que já foi falado (sem alarde)",
+       len(antigos) == 1 and antigos[0]["antigo"] and antigos[0]["h"] == "00:00:10", antigos)
+open(pd + ".tmp", "w").write(json.dumps({"palavras": [{"texto": "licitação"}, {"texto": "Adriana Matos"},
+                                                      {"texto": "merenda"}, {"texto": "questionada"}]}))
+time.sleep(0.05)
+os.replace(pd + ".tmp", pd)
+os.utime(pd, (time.time() + 5, time.time() + 5))
+evs2 = pal.analisar([(300, "Nada de novo.")])
+checar("palavra posta pelo 'tce palavra' em outra tela vale na hora (e procura no que já foi falado)",
+       any(e["palavra"] == "questionada" and e["h"] == "00:00:40" for e in evs2), evs2)
+linhas = "\n".join(m.linhas_palavras(pal))
+checar("lista de palavras no fim do TXT", "PALAVRAS PROCURADAS" in linhas and '"licitação": 3 vez(es)' in linhas
+       and "[00:00:40]" in linhas and "parecido" in linhas, linhas)
+checar("apagar palavra pelo número", pal.remover("4") == 1 and len(m.Palavras(pd).lista) == 3)
+args_g = argparse.Namespace(perfil="geral", pauta="auto", relatorias="auto", palavras="auto", dados=d)
+checar("perfil geral: sem pauta e sem processos do TCE",
+       m.preparar_pauta(args_g, nova=True) is None and m.preparar_relatorias(args_g) is None)
+checar("perfil geral: as palavras continuam valendo", m.preparar_palavras(args_g) is not None)
+checar("perfil tce continua com processos", m.preparar_relatorias(argparse.Namespace(
+    perfil="tce", relatorias="auto", dados=d)) is not None)
+
+print("== palavras no painel")
+pal2 = m.Palavras(os.path.join(d, "palavras-painel.json"))
+painel = m.Painel("Audiência teste", "", "", "arquivo", "", 18790, None, None, pal2)
+url = painel.iniciar()
+porta = int(url.rsplit(":", 1)[1].strip("/"))
+painel.adicionar([(5, "Aberta a audiência."), (65, "O réu Fulano de Tal está presente.")])
+pal2.analisar([(5, "Aberta a audiência."), (65, "O réu Fulano de Tal está presente.")])
+j = json.loads(pedir("GET", "/api?desde=0")[1])
+checar("sem pauta e sem processos (audiência): o painel sabe o que esconder",
+       j.get("tem") == {"pauta": False, "filtros": False, "palavras": True}, j.get("tem"))
+st, _ = pedir("POST", "/palavra", "Fulano de Tal".encode())
+checar("palavra sem o cabeçalho do painel é recusada", st == 403)
+st, corpo = pedir("POST", "/palavra", "ab".encode(), {"X-TCE": "1", "Origin": url.rstrip("/")})
+checar("palavra curta demais volta explicação", st == 400 and "curto" in json.loads(corpo).get("erro", ""), corpo)
+st, corpo = pedir("POST", "/palavra", "Fulano de Tal".encode(), {"X-TCE": "1", "Origin": url.rstrip("/")})
+checar("palavra posta pelo painel acha o que já foi falado", st == 200 and json.loads(corpo).get("achados") == 1, corpo)
+j = json.loads(pedir("GET", "/api?desde=0&pv=-1")[1])
+pj = (j.get("palavras") or {}).get("lista", [])
+checar("o painel recebe as palavras e onde foram faladas",
+       len(pj) == 1 and pj[0]["n"] == 1 and pj[0]["ocorrencias"][0]["h"] == "00:01:05", pj)
+j2 = json.loads(pedir("GET", f"/api?desde=0&pv={j['palavras']['v']}")[1])
+checar("sem mudança, o painel não recebe as palavras de novo", "palavras" not in j2)
+evs = pal2.analisar([(130, "Fulano de Tal pediu a palavra.")])
+painel.alertar([e for e in evs if not e["antigo"]])
+j = json.loads(pedir("GET", "/api?desde=0")[1])
+checar("aviso da palavra aparece no painel",
+       any(a.get("tipo") == "palavra" and a["h"] == "00:02:10" for a in j["alertas"]), j["alertas"])
+st, corpo = pedir("POST", f"/palavra/apagar?id={pj[0]['id'] if pj else ''}", b"", {"X-TCE": "1", "Origin": url.rstrip("/")})
+j = json.loads(pedir("GET", "/api?desde=0&pv=-1")[1])
+checar("apagar a palavra pelo painel tira a palavra e o aviso",
+       st == 200 and not j["palavras"]["lista"] and not any(a.get("tipo") == "palavra" for a in j["alertas"]), corpo)
+painel.encerrar(espera=0)
+
+node = shutil.which("node")
+if node:
+    # o realce da palavra no texto do painel (JavaScript) acha o mesmo que o motor
+    fontes = re.search(r"(function semAcento.*?\n)function toast", m.PAINEL_HTML, re.S).group(1)
+    fontes += re.search(r"(function baseLetra.*?)\nfunction montaPalRx", m.PAINEL_HTML, re.S).group(1)
+    casos_js = [["licitação", "Abertas as Licitações do município.", "Licitações"],
+                ["Adriana Matos", "a advogada Adriana de Matos pediu", "Adriana de Matos"],
+                ["1234/2025", "Processo 1.234/2025 da Câmara", "1.234/2025"],
+                ["licit*", "o licitante", "licitante"], ["multa", "muita gente", ""]]
+    teste_js = fontes + "\nconst casos = " + json.dumps(casos_js, ensure_ascii=False) + """;
+let ruins = [];
+for (const [p, t, esp] of casos) {
+  const rx = new RegExp(rxPalavra(p), "gu"); const base = baseLetra(t); const m = rx.exec(base);
+  const achou = m ? t.slice(m.index, m.index + m[0].length) : "";
+  if (achou !== esp) ruins.push(p + " -> " + achou);
+}
+console.log(ruins.length ? "RUIM " + ruins.join("; ") : "OK");
+"""
+    arq = os.path.join(d, "realce.js")
+    open(arq, "w", encoding="utf-8").write(teste_js)
+    r = subprocess.run([node, arq], capture_output=True, text=True)
+    checar("painel sublinha as palavras no texto (sem acento, plural, número com ponto)",
+           r.stdout.strip() == "OK", (r.stdout + r.stderr)[-400:])
+
 # o JavaScript do painel não tem erro de sintaxe
 script = re.search(r"<script>(.*?)</script>", m.PAINEL_HTML, re.S)
 node = shutil.which("node")

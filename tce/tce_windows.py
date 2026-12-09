@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TCE Transcritor - comando `tce` para Windows (sem precisar de administrador).
+Taqui (o antigo TCE Transcritor) - comando `tce` / `taqui` para Windows (sem precisar de administrador).
 
 Tudo fica em %LOCALAPPDATA%\\TCETranscritor: Python portátil, yt-dlp, deno, ffmpeg,
 whisper.cpp e os modelos. Os TXT vão para Downloads\\TCE-Transcricoes.
@@ -53,8 +53,9 @@ PADRAO = {
     "REPO": "FaithfulSnake/TCETranscritor",
     "MODELO_NUVEM": "turbo",
     "PARTES_NUVEM": "16",
-    "PAINEL": "auto",          # auto (só ao vivo) | sim | nao: texto ao vivo no navegador
+    "PAINEL": "auto",          # auto (sempre) | sim | nao: painel no navegador
     "ABRIR_PAINEL": "1",
+    "PERFIL": "tce",           # tce (pauta, processos, filtros) | geral (audiência, reunião, aula...)
 }
 
 
@@ -103,6 +104,7 @@ def preparar_ambiente() -> None:
         "TCE_PARTES_NUVEM": CFG["PARTES_NUVEM"], "TCE_COOKIES": COOKIES,
         "TCE_PAINEL": os.environ.get("TCE_PAINEL", CFG["PAINEL"]),
         "TCE_ABRIR_PAINEL": os.environ.get("TCE_ABRIR_PAINEL", CFG["ABRIR_PAINEL"]),
+        "TCE_PERFIL": os.environ.get("TCE_PERFIL", CFG["PERFIL"]),
     })
     if CFG["PROMPT"]:
         os.environ["TCE_PROMPT"] = CFG["PROMPT"]
@@ -290,6 +292,9 @@ def cmd_fiel(args):
 
 def cmd_legenda(args):
     link = args[0] if args else ler_link()
+    if link and "youtu" not in link:
+        print("A legenda pronta só existe para vídeos do YouTube. Fazendo a transcrição RÁPIDA.")
+        return cmd_rapida([link] + args[1:])
     titulo("LEGENDA DO YOUTUBE")
     return motor_rodar(["legenda", link] + args[1:])
 
@@ -450,6 +455,69 @@ se encaixar: aviso no painel (botão Filtros) e, no fim do TXT, a lista do que b
     return 0
 
 
+def cmd_palavra(args):
+    if args and args[0] in ("mostrar", "ver", "lista"):
+        return motor_rodar(["palavra"])
+    if args and args[0] in ("apagar", "limpar", "remover", "tirar"):
+        return motor_rodar(["palavra", "--apagar", args[1] if len(args) > 1 else "tudo"])
+    if args and args[0] in ("ajuda", "help"):
+        print("""PALAVRAS - aviso quando alguém falar um nome, número ou assunto (qualquer vídeo ou áudio)
+  tce palavra "licitação"        salva uma palavra (pode pôr várias de uma vez)
+  tce palavra "Fulano de Tal"    nome (escrito um pouco diferente aparece como parecido)
+  tce palavra "1234/2025"        número (vale falado por extenso)
+  tce palavra "licit*"           tudo que começa com "licit"
+  tce palavra apagar 2           apaga a palavra 2 (ou: tce palavra apagar tudo)
+  tce analisar [TXT]             procura as palavras (e os processos) num TXT pronto
+Acento, maiúscula e plural não fazem diferença. Quando alguém falar: aviso no painel
+(botão Filtros) com o trecho e o horário e, no fim do TXT, a lista de onde apareceu.""")
+        return 0
+    if args:
+        return motor_rodar(["palavra"] + args)
+    titulo("PALAVRAS")
+    motor_rodar(["palavra"])
+    try:
+        texto = input("Palavra nova (nome, número ou assunto; Enter para sair): ").strip()
+    except EOFError:
+        texto = ""
+    if texto:
+        return motor_rodar(["palavra", texto])
+    return 0
+
+
+def cmd_perfil(args):
+    novo = args[0].lower() if args else ""
+    atual = os.environ.get("TCE_PERFIL", "tce")
+    if not novo:
+        print(f"Perfil atual: {atual}")
+        print("  tce   - sessões do TCE: pauta, processos relatados (início, fim e decisão) e filtros")
+        print("  geral - qualquer vídeo ou áudio (audiência, reunião, aula): o texto e as palavras")
+        try:
+            novo = input("Trocar para [tce/geral, Enter mantém]: ").strip().lower()
+        except EOFError:
+            novo = ""
+        if not novo:
+            return 0
+    if novo in ("geral", "outro", "outros", "g"):
+        novo = "geral"
+    elif novo != "tce":
+        print(f"Perfil desconhecido: {novo} (use: tce perfil tce  ou  tce perfil geral)")
+        return 1
+    linhas = []
+    try:
+        with open(CONFIG, encoding="utf-8-sig") as f:
+            linhas = [l.rstrip("\n") for l in f if not l.strip().startswith("PERFIL=")]
+    except OSError:
+        pass
+    linhas.append(f"PERFIL={novo}")
+    os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
+    with open(CONFIG, "w", encoding="utf-8") as f:
+        f.write("\n".join(linhas) + "\n")
+    CFG["PERFIL"] = novo
+    os.environ["TCE_PERFIL"] = novo
+    negrito(f"Perfil: {novo}")
+    return 0
+
+
 def cmd_relatorias(args):
     if args and not args[0].startswith("-"):
         arq = os.path.expanduser(args[0].strip('"'))
@@ -517,7 +585,8 @@ def cmd_pasta(args):
 
 
 def cmd_ajuda(args):
-    print(f"""TCE Transcritor - transcrição de lives e vídeos (grátis, roda no seu computador)
+    print(f"""Taqui - transcrição de lives, vídeos e áudios (grátis, roda no seu computador)
+Perfil: {os.environ.get('TCE_PERFIL', 'tce')}   (o comando taqui faz o mesmo que o tce)
 
   tce                     menu
   tce aovivo LINK         live em tempo real (texto aparece na hora)
@@ -531,7 +600,10 @@ def cmd_ajuda(args):
   tce nuvem-baixar        baixa o TXT mais recente que a nuvem terminou
   tce pauta [ARQUIVO]     salva a pauta: aviso quando cada processo for citado na live
   tce filtro "TEXTO"      aviso quando um processo relatado se encaixar (ex.: "contas de governo desaprovadas")
-  tce relatorias [TXT]    processos relatados e voto do relator de um TXT pronto
+  tce relatorias [TXT]    processos relatados (início, fim, decisão) de um TXT pronto
+  tce palavra "TEXTO"     aviso quando alguém falar um nome, número ou assunto (qualquer vídeo)
+  tce analisar [TXT]      procura as palavras e os processos num TXT pronto (abre o painel)
+  tce perfil [tce|geral]  tce: sessões do TCE · geral: audiência, reunião, aula, qualquer áudio
   tce painel              abre de novo o texto ao vivo no navegador
   tce cookies             usa a sua conta do YouTube (resolve robô/idade de vez)
   tce velocidade          mede a velocidade dos modelos neste computador
@@ -556,7 +628,9 @@ def cmd_menu(args):
               ("FIEL      - refazer a última live gravada", cmd_fiel),
               ("PAUTA     - processos da sessão (aviso quando cada um for citado)", cmd_pauta),
               ("FILTROS   - aviso por tipo/resultado (ex.: contas de governo desaprovadas)", cmd_filtro),
-              ("RELATORIAS - processos relatados e votos de um TXT pronto", cmd_relatorias),
+              ("RELATORIAS - processos relatados (início, fim, decisão) de um TXT pronto", cmd_relatorias),
+              ("PALAVRAS  - aviso quando alguém falar um nome, número ou assunto", cmd_palavra),
+              ("PERFIL    - trocar entre TCE e geral (audiência, reunião, aula...)", cmd_perfil),
               ("CONTA     - resolver 'não é um robô' / 'confirme sua idade' do YouTube", cmd_cookies),
               ("Diagnóstico (testa o YouTube neste computador)", cmd_diagnostico),
               ("Abrir a pasta dos TXT", cmd_pasta),
@@ -566,7 +640,7 @@ def cmd_menu(args):
     while True:
         print()
         negrito("==============================================")
-        negrito("  TCE Transcritor")
+        negrito("  Taqui  (perfil: " + ("geral" if os.environ.get("TCE_PERFIL") == "geral" else "TCE") + ")")
         negrito("==============================================")
         for i, (texto, _) in enumerate(opcoes, 1):
             print(f"  {i:2d}) {texto}")
@@ -596,6 +670,7 @@ COMANDOS = {
     "diagnóstico": cmd_diagnostico, "atualizar": cmd_atualizar, "pasta": cmd_pasta,
     "pauta": cmd_pauta, "filtro": cmd_filtro, "filtros": cmd_filtro,
     "relatorias": cmd_relatorias, "relatoria": cmd_relatorias, "processos": cmd_relatorias,
+    "analisar": cmd_relatorias, "palavra": cmd_palavra, "palavras": cmd_palavra, "perfil": cmd_perfil,
     "painel": cmd_painel, "cookies": cmd_cookies, "conta": cmd_cookies,
     "ajuda": cmd_ajuda, "help": cmd_ajuda, "-h": cmd_ajuda, "--help": cmd_ajuda,
 }

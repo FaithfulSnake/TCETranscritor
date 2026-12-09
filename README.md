@@ -1,8 +1,10 @@
-# TCE Transcritor
+# Taqui (TCE Transcritor)
 
 Transcrição **integral** de lives e vídeos do YouTube (por exemplo, as sessões do
-TCE-MA no canal [TCEMA.OFICIAL](https://www.youtube.com/@TCEMAOFICIAL)) **direto no
-celular Android**, com o TXT salvo na pasta **Download**. Também roda no computador,
+TCE-MA no canal [TCEMA.OFICIAL](https://www.youtube.com/@TCEMAOFICIAL)), de vídeos de
+outros sites e de áudios/vídeos gravados (audiências, reuniões) **direto no
+celular Android**, com o TXT salvo na pasta **Download**. O comando é `tce` ou `taqui`
+(os dois fazem o mesmo). Também roda no computador,
 sem administrador: [Windows](#no-computador-com-windows-sem-administrador) e
 [Mac](#no-mac-sem-administrador). Tudo grátis e de código aberto, sem assinatura.
 
@@ -13,6 +15,8 @@ sem administrador: [Windows](#no-computador-com-windows-sem-administrador) e
 | A mesma coisa, rápido e sem esquentar o celular | **NUVEM** (GitHub Actions) | TXT pronto em ~30 min, grátis |
 | Só uma ideia rápida do que foi dito | **LEGENDA** | legenda automática do próprio YouTube em segundos |
 | Um áudio/vídeo que já está no celular | **ARQUIVO** | TXT do arquivo |
+| Aviso quando falarem um nome, palavra ou número | **PALAVRAS** (`tce palavra`) | aviso na hora, no painel e no fim do TXT |
+| Usar para audiências e outros vídeos (sem as coisas do TCE) | **PERFIL geral** (`tce perfil geral`) | só o texto e as palavras |
 
 O áudio vem **direto do YouTube** (não é gravado pelo alto-falante): dá para apagar a
 tela, usar o WhatsApp e ouvir outras coisas sem atrapalhar a transcrição.
@@ -145,6 +149,27 @@ nome do município/responsável da pauta como confirmação. Valores em reais e 
 processos" não disparam aviso. Cada aviso diz a força da pista: **certeza alta**,
 **provável** ou **talvez** (discreto, sem som). A pauta salva vale por 7 dias.
 
+### Palavras: aviso quando alguém falar um nome, palavra ou número
+Vale para **qualquer** transcrição (live, gravada, arquivo, audiência, sessão do TCE):
+
+- no painel, botão **Filtros** > **Palavras** > escreva e toque em Adicionar (vale na hora,
+  e ele procura também no que já foi transcrito);
+- ou `tce palavra "licitação"`, `tce palavra "Fulano de Tal"`, `tce palavra "1234/2025"`.
+
+Ele acha sem acento e sem maiúscula, no plural ("licitação" acha "licitações"), número
+falado por extenso ("mil duzentos e trinta e quatro barra dois mil e vinte e cinco" =
+1234/2025) e nome um pouco diferente ("Joaquim Souza" acha "Joaquim Sousa", marcado como
+**parecido**). Com `*` no fim procura o começo da palavra (`licit*`). Quando alguém fala:
+aviso no painel (com som), a palavra grifada no texto, `>>> PALAVRA` no Termux e, no fim do
+TXT, **PALAVRAS PROCURADAS** com cada horário e o trecho. `tce palavra` mostra as salvas;
+`tce palavra apagar 2` (ou `apagar tudo`) apaga.
+
+### Audiências e outros vídeos (perfil geral)
+`tce perfil geral` deixa o Taqui para qualquer coisa: some a pauta, os filtros e os processos
+do TCE, e ficam o texto, o painel e as palavras. Funciona com link do YouTube, link de
+outro site (o yt-dlp aceita milhares) e áudio/vídeo do celular (`tce arquivo`).
+Para voltar: `tce perfil tce`. Para um TXT já pronto: `tce analisar ARQUIVO.txt`.
+
 ### Filtros: aviso por tipo de processo e resultado
 Escreva do seu jeito o que você quer acompanhar, antes ou durante a live:
 
@@ -162,6 +187,13 @@ técnica aparecem como **indício**, o voto do relator ("é como voto") como **r
 pauta também entram. Quando um processo se encaixa num filtro: aviso no painel (com som
 quando é o voto), notificação no Termux:API e, no fim do TXT, a lista **PROCESSOS
 RELATADOS** e o que bateu com cada filtro, com o horário para conferir no vídeo.
+
+Cada processo relatado ganha um número (#1, #2...) e o **início → fim** da relatoria
+(hh:mm:ss), do momento em que o processo é chamado até o próximo ou a proclamação do
+resultado. No painel cada processo vira uma faixa colorida no texto, com o número, o
+horário e a decisão (verde = regular/aprovado, laranja = com ressalvas, vermelho =
+irregular/desaprovado). No Termux, quando um termina: `>> #3 Proc. 3858/2025 [00:48:47 →
+01:11:26, 22 min 39 s]: Regular com ressalvas`. No fim do TXT, a mesma lista.
 
 Para uma sessão que já foi transcrita: `tce relatorias` (o TXT mais recente) ou
 `tce relatorias ARQUIVO.txt --filtro "contas de governo desaprovadas"`. `tce filtro`
@@ -206,7 +238,10 @@ Link:   https://www.youtube.com/watch?v=...
 | `tce arquivo` | vídeo ou áudio que já está no celular: mostra os mais recentes para escolher pelo número (ou: arquivo > Compartilhar > Termux > EDIT) |
 | `tce pauta [ARQUIVO]` | salva a pauta da sessão (aviso quando cada processo for citado); `tce pauta mostrar` / `apagar` |
 | `tce filtro "TEXTO"` | aviso quando um processo relatado se encaixar (ex.: "contas de governo desaprovadas"); `tce filtro` mostra / `tce filtro apagar N` |
-| `tce relatorias [TXT]` | processos relatados e voto do relator de um TXT pronto (`--filtro "..."`) |
+| `tce relatorias [TXT]` | processos relatados (início → fim) e voto do relator de um TXT pronto (`--filtro "..."`) |
+| `tce palavra "TEXTO"` | aviso quando falarem uma palavra, nome ou número; `tce palavra` mostra / `tce palavra apagar N` |
+| `tce perfil geral` / `tce perfil tce` | geral: audiências e qualquer vídeo (sem pauta/processos); tce: sessões do TCE |
+| `tce analisar [TXT]` | procura as palavras (e no perfil tce, os processos) num TXT pronto e abre o painel |
 | `tce painel` | abre de novo o texto ao vivo no navegador |
 | `tce cookies` | usa a sua conta do YouTube (resolve "não é um robô" e "confirme sua idade") |
 | `tce diagnostico` | testa cada jeito de acesso ao YouTube neste celular |
