@@ -16,7 +16,8 @@ async function abrir(b, url) {
   await pg.goto(url);
   return { pg, erros };
 }
-const visivel = (pg, sel) => pg.$eval(sel, e => !e.hidden && getComputedStyle(e).display !== 'none' && e.offsetParent !== null).catch(() => false);
+// o que de fato aparece na tela (não só o atributo hidden, que o CSS pode desobedecer)
+const visivel = (pg, sel) => pg.isVisible(sel).catch(() => false);
 const conta = (pg, sel) => pg.$$eval(sel, els => els.length);
 
 (async () => {
@@ -56,6 +57,7 @@ const conta = (pg, sel) => pg.$$eval(sel, els => els.length);
     checar('sem erro de JavaScript', a.erros.length === 0, a.erros);
     checar('selo "concluído"', /conclu/i.test(await p2.textContent('#selo')), await p2.textContent('#selo'));
     checar('sem botão Pauta (não é sessão do TCE)', !(await visivel(p2, '#btPauta')));
+    checar('sem botão Vídeo (arquivo sem vídeo)', !(await visivel(p2, '#btVideo')));
     checar('3 marcadores de assunto no texto', await conta(p2, '.assIni') === 3, await p2.$$eval('.assIni', els => els.map(e => e.textContent)));
     checar('marcador com início → fim e palavras', /A2 · 00:0[12]:\d\d → 00:0[34]:\d\d · .*(caminhão|rodovia|acidente)/.test((await p2.$$eval('.assIni', els => els.map(e => e.textContent)))[1] || ''),
       (await p2.$$eval('.assIni', els => els.map(e => e.textContent)))[1]);

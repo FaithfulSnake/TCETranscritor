@@ -3715,6 +3715,7 @@ PAINEL_HTML = r"""<!doctype html>
 <meta name="color-scheme" content="light dark">
 <title>Taqui</title>
 <style>
+[hidden]{display:none!important}
 :root{--fundo:#f6f7f9;--cartao:#fff;--texto:#14181f;--suave:#5b6472;--linha:#e3e6eb;--marca:#0b5cad;
 --vivo:#d92d20;--ok:#11823b;--atencao:#b54708;--destaque:#fff3c4;--alerta:#fff7e0;--alerta-borda:#f5b400;
 --tam:19px;--barra:#ffffffee;--sombra:0 6px 24px #0003}
