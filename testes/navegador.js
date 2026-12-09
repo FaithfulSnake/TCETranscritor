@@ -127,6 +127,19 @@ async function testaVideo(b) {
     await pg.context().close();
   }
 
+  if (urls.vlivre) {
+    console.log('== vídeo: canal que deixa -> player do YouTube, e o botão "ver pelo Taqui" também');
+    const { pg, erros } = await abrir(b, urls.vlivre);
+    await pg.waitForSelector('#caixa iframe[data-falso="livre000001"]', { timeout: 15000 }).catch(() => {});
+    checar('player do YouTube no alto', await conta(pg, '#caixa iframe[data-falso="livre000001"]') === 1);
+    checar('botão "ver pelo Taqui" aparece', await visivel(pg, '#vOutro'));
+    await pg.click('#vOutro');
+    const tocou = await pg.waitForFunction(() => { const v = document.querySelector('#vTaqui'); return v && v.currentTime > 1; },
+      null, { timeout: 45000 }).then(() => true).catch(() => false);
+    checar('troca para o vídeo pelo Taqui e toca', tocou && await conta(pg, '#caixa iframe') === 0);
+    checar('sem erro de JavaScript', erros.length === 0, erros);
+    await pg.context().close();
+  }
   return testaVideoErros(b);
 }
 

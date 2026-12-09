@@ -36,7 +36,7 @@ if not tem_pw:
     sys.exit(0)
 
 # vídeo: o "YouTube" de verdade não entra no teste (o navegador.js também finge a API do player)
-m.embed_youtube = lambda vid: {"bloq0000001": False, "gravad00001": False}.get(vid)
+m.embed_youtube = lambda vid: {"bloq0000001": False, "gravad00001": False, "livre000001": True}.get(vid)
 
 # o erro que a página engolir (try/catch do 'puxa') vai para o console, e o teste vê
 m.PAINEL_HTML = m.PAINEL_HTML.replace("      falhas++;", "      falhas++; console.error('ERRO puxa: ' + e + ' ' + e.stack);", 1)
@@ -156,6 +156,15 @@ if tem_x264:
     pv.adicionar([(10, "Bom dia. Declaro aberta a sessão.")])
     pv.atualizar(transcrito="00:00:10", atraso="00:00:20", gravando=True)
     paineis_video.append(pv)
+    # canal que deixa: o player do YouTube, e também dá para ver pelo Taqui
+    pl = m.Painel("Live de canal que deixa", "https://www.youtube.com/watch?v=livre000001", "livre000001",
+                  "aovivo", "", 18917)
+    urls["vlivre"] = pl.iniciar()
+    pl.definir_video_live(m.VideoAoVivo(yt, "https://www.youtube.com/watch?v=livre000001", ff,
+                                        os.path.join(d, "video2.log")))
+    pl.adicionar([(10, "Bom dia.")])
+    pl.atualizar(transcrito="00:00:10", gravando=True)
+    paineis_video.append(pl)
 else:
     print("  (vídeo pelo Taqui: PULADO, ffmpeg sem libx264 neste computador)")
 pe = m.Painel("Live: player do YouTube dá erro", "https://www.youtube.com/watch?v=bloq0000002",

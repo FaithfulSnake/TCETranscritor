@@ -3785,7 +3785,7 @@ border-radius:8px;padding:6px 10px;font-size:14px}
 font-weight:600;font-size:15px;text-decoration:none;cursor:pointer}
 .vLink{color:#bcd;font-size:13px}
 #vSit{flex:1;color:#aab4c3;font-size:12px}
-#vPip{background:#2b3442;color:#fff;border:0;border-radius:8px;padding:6px 10px;font-size:13px;cursor:pointer}
+#vPip,#vOutro{background:#2b3442;color:#fff;border:0;border-radius:8px;padding:6px 10px;font-size:13px;cursor:pointer}
 #video.flutuando .caixa{aspect-ratio:auto;height:1px;overflow:hidden}
 body.tempoLink .par>time{cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
 #video .links{max-width:900px;margin:0 auto;display:flex;justify-content:flex-end;align-items:center;gap:8px;padding:2px 8px}
@@ -3898,7 +3898,7 @@ padding:8px 14px;border-radius:8px;font-size:14px;z-index:30}
   </div>
 </header>
 <div id="video" hidden><div class="caixa" id="caixa"></div>
-  <div class="links"><span id="vSit"></span><button id="vPip" hidden>⧉ janela flutuante</button><a id="abrirYT" href="#" target="_blank" rel="noopener">abrir no app do YouTube</a></div></div>
+  <div class="links"><span id="vSit"></span><button id="vPip" hidden>⧉ janela flutuante</button><button id="vOutro" hidden>ver pelo Taqui</button><a id="abrirYT" href="#" target="_blank" rel="noopener">abrir no app do YouTube</a></div></div>
 <main id="lista"><div id="vazio">O texto aparece aqui assim que o primeiro trecho for transcrito
 (cerca de 30 segundos depois do começo da fala).<br><br>Toque em <b>Filtros</b> para escolher palavras
 (um nome, um número, um assunto): aviso quando alguém falar.<span id="vazioPauta"><br>Em <b>Pauta</b>, cole os
@@ -4188,9 +4188,10 @@ function paraVideo(){
   clearInterval(vigiaVideo); vigiaVideo = 0;
   const v = $("#vTaqui"); if(v){try{v.pause(); v.removeAttribute("src"); v.load()}catch(e){}}
   if(document.pictureInPictureElement){try{document.exitPictureInPicture()}catch(e){}}
-  $("#caixa").textContent = ""; $("#vSit").textContent = ""; $("#vPip").hidden = true;
+  $("#caixa").textContent = ""; $("#vSit").textContent = ""; $("#vPip").hidden = true; $("#vOutro").hidden = true;
   $("#video").classList.remove("flutuando"); ytPlayer = null; jeitoAtual = "";
 }
+$("#vOutro").onclick = () => tocaTaqui();
 // janela flutuante (o "pop-up" do Android): o vídeo fica por cima e o texto fica livre
 $("#vPip").onclick = async () => {
   const v = $("#vTaqui"); if(!v) return;
@@ -4279,6 +4280,7 @@ function carregaApiYT(){
 }
 function criaYoutube(){
   $("#video").classList.remove("compacto");
+  $("#vOutro").hidden = !(info.local && modoSessao === "aovivo");   // o player do YouTube ou o do Taqui
   const alvo = el("div"); alvo.id = "ytAlvo"; $("#caixa").append(alvo);
   const simples = () => {      // sem a API do YouTube (rede barrou): o player comum
     const a = document.getElementById("ytAlvo"); if(!a) return;
