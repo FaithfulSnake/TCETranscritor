@@ -281,6 +281,15 @@ Depende do celular; rode `tce velocidade` para ver os números do seu. Referênc
   modelo grande. No teste, 30 min de áudio em 3 partes ficaram prontos em 22 min
   (já contando a primeira compilação); cada máquina faz ~0,6x o tempo real, então
   4 h de sessão em 16 partes devem ficar prontas em cerca de 30 minutos.
+- **Avisos e painel não pesam**: medido na 35ª sessão (532 blocos), pauta, filtros,
+  palavras e assuntos gastam milésimos de segundo por bloco; quem demora é o Whisper.
+  O painel com as 4 h de texto, num celular simulado 4x mais lento, abre em ~1 s, cada
+  trecho novo entra em menos de 0,2 s e a busca responde em menos de 0,5 s.
+- **Por que whisper.cpp**: nos testes publicados ele é mais rápido que o faster-whisper
+  em processador ARM, e roda no Termux (o faster-whisper não tem versão para ele). Ele é
+  compilado no próprio aparelho (usa as instruções do seu processador), com modelos comprimidos (q8_0/q5_0),
+  detector de voz para pular o silêncio e, ao vivo, decodificação rápida (`-bs 1`) em
+  blocos de até 28 s (uma passada do modelo por bloco).
 
 ## Nuvem do GitHub (opcional, uma vez só)
 
