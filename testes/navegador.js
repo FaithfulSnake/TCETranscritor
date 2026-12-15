@@ -214,6 +214,12 @@ async function testaPrevia(b) {
     await pg.waitForTimeout(1500);
     checar('abre vazia, esperando o primeiro trecho', await visivel(pg, '#vazio'));
     require('fs').writeFileSync(urls.sinal_live, '1');   // agora o texto pode começar a chegar
+    // enquanto o 2345/2025 é relatado, a faixa "em julgamento agora" fica no alto
+    const agora = await pg.waitForFunction(() => {const a = document.querySelector('#agora');
+      return a && !a.hidden && a.checkVisibility() && /2\.?345\/2025/.test(a.textContent) ? a.textContent : false},
+      null, { timeout: 30000 }).then(h => h.jsonValue()).catch(() => '');
+    checar('faixa "Em julgamento agora" com o processo da pauta', /Em julgamento agora · da sua pauta/.test(agora) && /desde 00:01:00/.test(agora), agora);
+    if (telas && agora) await pg.screenshot({ path: telas + '/painel-live-agora.png' });
     await pg.waitForFunction(() => document.querySelectorAll('.par:not(.aviso)').length >= 7, null, { timeout: 30000 }).catch(() => {});
     await pg.waitForTimeout(2500);
     checar('os 7 trechos chegaram sozinhos', await conta(pg, '.par:not(.aviso)') === 7, await conta(pg, '.par:not(.aviso)'));
@@ -227,6 +233,14 @@ async function testaPrevia(b) {
     checar('fim do processo marcado no texto', await conta(pg, '.procFim') >= 1);
     checar('palavra "Bacabal" grifada no texto', await conta(pg, 'mark.pal') >= 1);
     checar('número de achados no botão Filtros', await visivel(pg, '#nFiltros'));
+    checar('faixa "em julgamento" some depois da proclamação', !(await visivel(pg, '#agora')), await pg.textContent('#agora'));
+    await pg.click('#btPauta'); await pg.waitForTimeout(600);
+    const pautaTxt = await pg.textContent('#pautaLista');
+    checar('Pauta: situação de cada processo (julgado com o voto, aguardando)',
+      /2\.?345\/2025\s*Desaprova/.test(pautaTxt) && /4\.?517\/2025\s*Irregular/i.test(pautaTxt) && /9\.?999\/2025\s*aguardando/.test(pautaTxt), pautaTxt);
+    checar('Pauta: resumo no alto (2 julgados, 2 aguardando)', /2 julgado\(s\)/.test(pautaTxt) && /2 aguardando/.test(pautaTxt), pautaTxt.slice(0, 200));
+    if (telas) await pg.screenshot({ path: telas + '/painel-live-pauta.png' });
+    await pg.click('#folhaPauta [data-fecha]'); await pg.waitForTimeout(300);
     await pg.click('#btFiltros'); await pg.waitForTimeout(600);
     checar('Filtros: processos relatados listados', await conta(pg, '#relLista > *') >= 2, await conta(pg, '#relLista > *'));
     checar('Filtros: a palavra e onde foi falada', /1 vez/.test(await pg.textContent('#palavrasLista')), await pg.textContent('#palavrasLista'));

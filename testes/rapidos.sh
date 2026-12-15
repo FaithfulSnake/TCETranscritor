@@ -77,7 +77,8 @@ checar "palavra salva" grep -q "Bacabal" "$A/palavra.log"
 # shellcheck disable=SC2046
 FALSO_AUDIO="$T/audio.m4a" FALSO_TRECHOS="25,25,25" FALSO_ESTADO="$A/falso" \
 FALSO_PRINT_BARRADO=1 FALSO_PRINT_ERRADO=2 FALSO_FALAS="$RAIZ/testes/falas.txt" FALSO_CONTADOR="$A/contador" \
-FALSO_VIDEO="$VIDEO_TS" timeout 400 "$PY" "$MOTOR" aovivo "$URL" $(comum "$A" 18801) > "$A/saida.log" 2>&1 &
+FALSO_VIDEO="$VIDEO_TS" FALSO_ARGS_LOG="$A/whisper-args.log" \
+timeout 400 "$PY" "$MOTOR" aovivo "$URL" $(comum "$A" 18801) > "$A/saida.log" 2>&1 &
 pid=$!
 api=""
 vid=""
@@ -130,6 +131,8 @@ checar "avisou a palavra durante a live" grep -q '>>> PALAVRA "Bacabal"' "$A/sai
 checar "palavras procuradas no fim do TXT" grep -q '"Bacabal": [0-9]* vez' "$h"
 checar "início → fim do processo no terminal" grep -q ">> #1 Proc. 2.345/2025 \[[0-9:]* → [0-9:]*" "$A/saida.log"
 checar "início → fim do processo no TXT" grep -q "#1 \[[0-9:]* → [0-9:]*, .*Proc. 2.345/2025" "$h"
+checar "ao vivo: decodificação rápida e sem refazer trechos (-bs 1 -nf)" \
+  grep -q -- "-bs 1 -nf" "$A/whisper-args.log"
 checar "sem erro interno" sem_traceback "$A/saida.log"
 
 echo "== B. YouTube barra os dados da live e a captura até o último jeito (TV)"

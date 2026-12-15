@@ -118,7 +118,12 @@ Em **qualquer** transcrição (AO VIVO, FIEL, RÁPIDA, arquivo, PROCESSOS/legend
 
 - o texto chegando a cada ~25 s, com o horário, a busca (**Buscar**) e o tamanho da letra;
 - o vídeo em cima (botão **Vídeo** liga/desliga; veja abaixo);
+- a faixa **Em julgamento agora** no alto: o processo que está sendo relatado (número, tipo,
+  município, desde quando e, assim que sai, o voto). Fica amarela quando é um processo da sua
+  pauta; toque nela para ir ao começo do relato no texto;
 - o aviso grande de **processo da pauta sendo relatado** (veja abaixo), com som e vibração;
+- **Pauta**: cada processo da sua pauta com a situação (*aguardando*, *em julgamento agora*,
+  *julgado* com o voto, *pedido de vista*, *retirado de pauta*) e o horário do relato e da decisão;
 - **Filtros**: os processos relatados até agora, com o voto, e os que bateram com os seus filtros;
 - **⋯** > Copiar todo o texto / Baixar o TXT.
 
@@ -154,7 +159,12 @@ O detector entende o número dito de vários jeitos: "dois mil trezentos e quare
 barra dois mil e vinte e cinco", "processo 2.345 de 2025", "vinte e três quarenta e cinco
 barra vinte e cinco", algarismo por algarismo, e aceita **um algarismo trocado, faltando ou
 sobrando** (relator enrolado ou erro da transcrição), usando o ano, a palavra "processo" e o
-nome do município/responsável da pauta como confirmação. Valores em reais e "julgou 2.345
+nome do município/responsável da pauta como confirmação. Também entende os jeitos tortos
+das legendas e do Whisper: "5717 2025" (sem barra), "30912025" (ano grudado), "5734/219"
+(= 2019), "32,95 de 2025" (= 3295/2025), "bar 2017" e "processos 3000 e 3006 de 2025".
+Quando o número sai com um algarismo errado e sem o ano, mas logo depois é dito o município
+ou o responsável de **um** processo da pauta, o Taqui usa o número da pauta. Processos
+apensados citados no meio de um relato ficam dentro dele. Valores em reais e "julgou 2.345
 processos" não disparam aviso. Cada aviso diz a força da pista: **certeza alta**,
 **provável** ou **talvez** (discreto, sem som). A pauta salva vale por 7 dias.
 
@@ -272,12 +282,23 @@ Link:   https://www.youtube.com/watch?v=...
 | `tce painel` | abre de novo o texto ao vivo no navegador |
 | `tce cookies` | usa a sua conta do YouTube (resolve "não é um robô" e "confirme sua idade") |
 | `tce diagnostico` | testa cada jeito de acesso ao YouTube neste celular |
-| `tce velocidade` | mede quanto tempo cada modelo leva neste celular |
+| `tce velocidade` | mede quanto tempo cada modelo leva neste celular e grava o número de núcleos mais rápido |
+| `tce celular` | passo a passo (uma vez) para o Android não fechar o Termux no meio da sessão |
+| `tce continuar` | a transcrição parou no meio (Android fechou, bateria, queda)? segue de onde parou |
 | `tce atualizar` | atualiza (rode se o YouTube começar a dar erro) |
 | `tce ajuda` | todos os comandos |
 
-Interrompeu no meio (Ctrl+C, bateria, Android fechou)? Rode **o mesmo comando de
-novo**: ele continua de onde parou, sem repetir texto.
+Interrompeu no meio (Ctrl+C, bateria, Android fechou)? Rode `tce continuar` (ou **o mesmo
+comando de novo**): ele continua de onde parou, sem repetir texto. Se o Android fechou o
+Termux sem avisar, na próxima vez que você abrir o `tce` ele avisa o horário em que parou e
+oferece **C) CONTINUAR** no menu.
+
+**Para o Android não fechar o Termux** (`[Process completed (signal 9)]`): rode `tce celular`
+uma vez. Ele mostra o passo certo para a versão do seu Android (no 14 ou mais novo, uma chave
+nas Opções do desenvolvedor; no 12 e 13, um comando pela depuração sem fio, que ele mesmo
+roda) e abre a tela da bateria para deixar o Termux **sem restrições**. Se o Android ainda
+assim derrubar o Whisper no meio, o Taqui tenta de novo sozinho com menos núcleos, sem
+perder o que já foi transcrito.
 
 ## Quanto tempo leva
 
@@ -287,7 +308,12 @@ Depende do celular; rode `tce velocidade` para ver os números do seu. Referênc
   português (com pontuação razoável); é o jeito mais rápido de ter o texto inteiro.
 - **AO VIVO** (modelo `small`): no teste automático dentro do Termux (processador ARM
   de 4 núcleos) rodou a 3x o tempo real, ou seja, sobra folga para acompanhar a live.
-  Se o seu celular não der conta, o instalador troca sozinho para o `base`.
+  Se o seu celular não der conta, o instalador troca sozinho para o `base`; e se durante a
+  live o atraso passar de 2,5 minutos em dois blocos seguidos, o Taqui passa sozinho para o
+  modelo `base` (mais rápido) e anota no TXT a partir de quando. O áudio continua gravado
+  inteiro para a versão fiel.
+- **Núcleos**: `tce velocidade` testa 2, 4, 6 e 8 núcleos e grava o mais rápido (em celular,
+  usar todos os núcleos às vezes é mais lento, porque os núcleos econômicos atrasam os rápidos).
 - **FIEL no celular** (modelo `turbo`): bem mais pesado que o `small`; em celular
   intermediário, algo entre 1x e 3x a duração da sessão (4 h de sessão podem levar a
   noite). Deixe na tomada, ou use a **NUVEM**, ou a opção **RÁPIDA** (`small`, que no
@@ -374,7 +400,8 @@ conectar passa a usar a conta sozinha, na próxima tentativa.
 | O aviso da pauta não apareceu | `tce pauta mostrar` confere se a pauta está salva e se os números foram reconhecidos (formato `1234/2025`) |
 | O filtro não avisou | `tce filtro` mostra como ele foi entendido; `tce relatorias` mostra o que foi identificado em cada processo do TXT |
 | `Illegal instruction` ou erro estranho do whisper | `tce reparar` |
-| `[Process completed (signal 9)]` ou o Termux fechou sozinho | bateria **sem restrições** para o Termux e não feche a sessão do Termux; no Android 14+, Opções do desenvolvedor > *Desativar restrições de processos filhos*. Depois, rode o mesmo comando: ele continua de onde parou |
+| `[Process completed (signal 9)]` ou o Termux fechou sozinho | `tce celular` (uma vez): desliga a trava do Android que fecha programas pesados e deixa a bateria do Termux **sem restrições**. Depois, `tce continuar`: segue de onde parou |
+| Número de processo saiu errado | com a pauta salva (`tce pauta`), o Taqui corrige pelo número da pauta quando o ano ou o município confirmam; sem pauta, confira no vídeo |
 | Não acho o TXT | `tce pasta` mostra onde está (normalmente Download/TCE-Transcricoes) |
 | Qualquer outra coisa | `tce diagnostico` confere yt-dlp, YouTube, whisper e modelos (e se ajusta sozinho quando dá) |
 | Celular fraco demais para o AO VIVO | na configuração (`~/.config/tce/config`) ponha `MODELO_AOVIVO="base"` |

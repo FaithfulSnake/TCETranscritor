@@ -50,6 +50,7 @@ except Exception:  # pragma: no cover
 
 VERSAO = "1.1.0"
 WINDOWS = os.name == "nt"
+TERMUX = "com.termux" in os.environ.get("PREFIX", "")
 # Filhos (whisper, ffmpeg, yt-dlp) não recebem o Ctrl+C do terminal: quem decide parar é o motor.
 SESSAO_PROPRIA = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS
                   else {"start_new_session": True})
@@ -355,8 +356,9 @@ class Whisper:
                     "o whisper.cpp usou instruções que este processador não tem "
                     "(Illegal instruction). Rode: tce reparar")
             if codigo in (-9, 137):
-                ultimo = ("o Android encerrou o whisper (provavelmente falta de memória). "
-                          "Feche outros apps ou use um modelo menor.")
+                ultimo = ("o sistema encerrou o whisper (falta de memória"
+                          + (" ou a proteção do Android que fecha programas pesados; "
+                             "veja: tce celular)" if TERMUX else "; feche outros programas)"))
             time.sleep(2)
         raise RuntimeError(f"o whisper falhou: {ultimo}")
 
@@ -1452,8 +1454,8 @@ def extrair_pauta(texto: str) -> list[dict]:
             desc = re.sub(r"\s+", " ", desc).strip()
             relator = re.search(r"\bRelator[a]?\s*:?\s*(?:o |a )?(?:Conselheir[oa](?:[- ]Substitut[oa])?\s+)?"
                                 r"([A-ZÁ-Ú][\wÀ-ú.]*(?:\s+(?:d[aeo]s?\s+)?[A-ZÁ-Ú][\wÀ-ú.]*){0,5})", desc)
-            municipio = re.search(r"(?:Prefeitura(?: Municipal)?|C[âa]mara(?: Municipal)?|Munic[íi]pio|"
-                                  r"Fundo Municipal [^.;,]{0,40}?)\s+de\s+([A-ZÁ-Ú][\wÀ-ú'-]+"
+            municipio = re.search(r"(?:[Pp]refeitura(?: [Mm]unicipal)?|C[âa]mara(?: [Mm]unicipal)?|[Mm]unic[íi]pio|"
+                                  r"[Ff]undo [Mm]unicipal [^.;,]{0,40}?)\s+de\s+([A-ZÁ-Ú][\wÀ-ú'-]+"
                                   r"(?:\s+(?:d[aeo]s?\s+)?[A-ZÁ-Ú][\wÀ-ú'-]+){0,3})", desc)
             nomes = []
             for r in re.finditer(r"(?:Respons[áa]ve(?:l|is)|Interessad[oa]s?|Recorrentes?|Denunciantes?|"
@@ -1487,16 +1489,43 @@ def _candidatos_numero(norm: str):
             yield numero_limpo(valor), ini, fim
 
 
+def _ano_max() -> int:
+    return time.localtime().tm_year + 1
+
+
+def _ano_de_tres(a: str) -> str | None:
+    """'219' -> '2019', '220' -> '2020' (a legenda escreve assim 'dois mil e dezenove')."""
+    return "20" + a[1:] if len(a) == 3 and a[0] == "2" and int(a[1:]) <= _ano_max() % 100 else None
+
+
+def _separar_colado(dig: str) -> tuple[str, str] | None:
+    """Número de processo com o ano grudado (legenda automática, Whisper):
+    '30912025' -> ('3091', '2025'); '5734219' -> ('5734', '2019'); '625125' -> ('6251', '2025').
+    Número de processo do TCE tem até 5 algarismos: 6 ou mais é número + ano."""
+    n = len(dig)
+    if n < 6 or not dig.isdigit() or dig[0] == "0":
+        return None
+    if n >= 7 and 1990 <= int(dig[-4:]) <= _ano_max() and 3 <= n - 4 <= 5:
+        return dig[:-4], dig[-4:]
+    if n == 7 and _ano_de_tres(dig[-3:]):
+        return dig[:-3], _ano_de_tres(dig[-3:])
+    if n in (6, 7) and 10 <= int(dig[-2:]) <= _ano_max() % 100:
+        return dig[:-2], "20" + dig[-2:]
+    return None
+
+
 def _ano_depois(norm: str, fim: int) -> tuple[str | None, int]:
     """Ano dito logo depois do número ('/2025', 'barra 25', 'de 2025'). Devolve (ano, onde acaba)."""
     depois = norm[fim:fim + 40]
-    m = re.match(r"\s*(?:/|barra|-|traco|,)?\s*(?:(?:do|de) )?(?:ano (?:de )?)?(\d{4}|\d{2})(?!\d)(?![.,]\d)", depois)
+    m = re.match(r"\s*(?:/|barra|bar|-|traco|,)?\s*(?:(?:do|de) )?(?:ano (?:de )?)?(\d{4}|\d{2})(?!\d)(?![.,]\d)", depois)
     if not m:
-        return None, fim
+        m = re.match(r"\s*(?:/|barra|bar)\s*(2\d\d)(?!\d)(?![.,]\d)", depois)    # '5734/219'
+        a = _ano_de_tres(m.group(1)) if m else None
+        return (a, fim + m.end()) if a else (None, fim)
     a = m.group(1)
     if len(a) == 2:
         resto = depois[m.end():]
-        barra = re.match(r"\s*(/|barra|-|traco)", depois)
+        barra = re.match(r"\s*(/|barra|bar|-|traco)", depois)
         data = re.match(r"\s*(de|/)\s*(janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|"
                         r"outubro|novembro|dezembro|\d)", resto)
         if data or not (barra or 10 <= int(a) <= (time.localtime().tm_year % 100) + 1):
@@ -1669,6 +1698,8 @@ class Pauta:
                     perto = "process" in norm[max(0, ini - 70):ini] or "item" in norm[max(0, ini - 25):ini]
                     moeda = bool(re.search(r"r\$\s*$", norm[max(0, ini - 6):ini])
                                  or re.match(r"\s*(,\d\d\b|reais|mil reais|por cento|%)", norm[fim:fim + 14]))
+                    if not ano and perto and not moeda and _separar_colado(valor):
+                        valor, ano = _separar_colado(valor)     # '30912025': número e ano grudados
                     tem_exato = any(valor == it["num"] for it in self.itens)
                     if re.match(r"\s*processos\b", norm[fim:fim + 12]):
                         continue          # "julgou 2345 processos" é contagem
@@ -1729,7 +1760,7 @@ class Pauta:
 
     def resumo(self) -> list[dict]:
         with self.lock:
-            return [{**{k: it.get(k) for k in ("num", "ano", "rotulo", "desc", "relator", "municipio")},
+            return [{**{k: it.get(k) for k in ("num", "ano", "rotulo", "desc", "relator", "municipio", "nomes")},
                      "curta": _desc_curta(it.get("desc", ""), 260),
                      "mencoes": [dict(m) for m in it.get("mencoes") or []]} for it in self.itens]
 
@@ -2159,32 +2190,47 @@ def _ler_numeros(norm: str, i: int) -> list[tuple[str, str, int]]:
     j = m.end() if m else 0
     out = []
     while len(out) < 12:
-        m = re.match(r"(\d{1,2} \d{2}(?=\s*,?\s*(?:barra|/)\s*\d)|\d+(?:[.\-/]\d+)*)"   # '78 91 barra 25'
-                     r"(?:(?:\s*,?\s*(?:de|do ano de|barra|/|-)\s*|\s*,\s*)((?:19|20)\d\d)\b"
-                     r"|\s*,?\s*(?:barra|/)\s*(\d\d)\b(?!\s*(?:mil|reais|por cento|%)))?", s[j:])
+        m = re.match(r"(\d{1,2}[ ,]\d{2}(?=\s*,?\s*(?:barra|bar|/)\s*\d|\s*,?\s*(?:de\s+)?(?:19|20)\d\d\b)"
+                     r"|\d+(?:[.\-/]\d+)*)"                    # '78 91 barra 25', '33 13 2025', '32,95 de 2025'
+                     r"(?:(?:\s*,?\s*(?:de|do ano de|barra|bar|/|-)\s*|\s*,\s*|\s+)((?:19|20)\d\d)\b"
+                     r"(?!\s*(?:mil|reais|por cento|%))"         # '5717 2025' (sem barra) também é o ano
+                     r"|\s*,?\s*(?:barra|bar|/)\s*(2\d\d|\d\d)\b(?!\s*(?:mil|reais|por cento|%)))?", s[j:])
         if not m:
             break
-        grupos = [g for g in re.split(r"[.\-/ ]", m.group(1)) if g]
+        bruto = m.group(1)
+        grupos = [g for g in re.split(r"[.\-/ ,]", bruto) if g]
         ano = m.group(2) or ""
-        if m.group(3) and 10 <= int(m.group(3)) <= time.localtime().tm_year % 100 + 1:
-            ano = "20" + m.group(3)              # 'barra vinte e cinco'
-        elif m.group(3):
+        g3 = m.group(3)
+        ano3 = (_ano_de_tres(g3) if len(g3) == 3 else ("20" + g3 if 10 <= int(g3) <= _ano_max() % 100 else None)) \
+            if g3 else None
+        if ano3:
+            ano = ano3                           # 'barra vinte e cinco', 'barra 219' (legenda)
+        elif g3:
             m = re.match(r"\d+(?:[.\-/]\d+)*", s[j:])
-            grupos = [g for g in re.split(r"[.\-/]", m.group(0)) if g]
+            bruto = m.group(0)
+            grupos = [g for g in re.split(r"[.\-/]", bruto) if g]
         if not ano:
             k = next((k for k in range(1, len(grupos)) if re.fullmatch(r"(?:19|20)\d\d", grupos[k])), None)
             if k is not None:          # '3407-2025-2024': o primeiro ano depois do número
                 ano, grupos = grupos[k], grupos[:k]
             elif len(grupos) > 1 and len(grupos[-1]) == 2 and len("".join(grupos[:-1])) >= 3 \
-                    and 10 <= int(grupos[-1]) <= time.localtime().tm_year % 100 + 1:
+                    and 10 <= int(grupos[-1]) <= _ano_max() % 100:
                 ano, grupos = "20" + grupos[-1], grupos[:-1]      # '3278-25'
+            elif len(grupos) > 1 and re.search(r"/2\d\d$", bruto) and len("".join(grupos[:-1])) >= 3 \
+                    and _ano_de_tres(grupos[-1]):
+                ano, grupos = _ano_de_tres(grupos[-1]), grupos[:-1]   # '5734/219' (legenda)
         num = numero_limpo("".join(grupos))
+        if not ano and _separar_colado(num):
+            num, ano = _separar_colado(num)      # '30912025' -> 3091/2025
         out.append((num, ano, i + j + m.end()))
         j += m.end()
         sep = re.match(r"\s*(?:,|e)\s*(?:o\s+|os\s+)?(?=\d)", s[j:])
         if not sep:
             break
         j += sep.end()
+    for k in range(len(out) - 2, -1, -1):        # 'processos 3000 e 3006 de 2025': o ano vale para os dois
+        if not out[k][1] and out[k + 1][1] and len(out[k][0]) >= 3:
+            out[k] = (out[k][0], out[k + 1][1], out[k][2])
     return out
 
 
@@ -2193,11 +2239,12 @@ _NAO_INICIO_FORTE = re.compile(r"\b(?:apens\w*|no|nos|referente\w*|conforme|vinc
                                # "ao processo" só abre um processo novo depois de "passamos/vamos agora"
                                r"(?<!passamos )(?<!passo )(?<!vamos )(?<!agora )(?<!seguimos )(?<!partimos )"
                                r"(?<!chamo )(?<!chamamos )(?<!seguida )(?<!proximo )\baos?\s*$")
+_APENSADOS = re.compile(r"\b(?:apens\w*|a pensar|anexad\w*|juntad\w*)\b")
 _NAO_INICIO_FRACO = re.compile(r"\b(?:do|dos|mesmo|outro|outros|neste|nesse|deste|desse|esse|este|cujo|e|"
                                r"citado|mencionado|o seu|um)\s*$")
 
 
-def _item_da_pauta(num: str, ano: str, itens) -> dict | None:
+def _item_da_pauta(num: str, ano: str, itens, trecho: str = "") -> dict | None:
     for it in itens or ():
         if it["num"] == num and (not ano or not it.get("ano") or it["ano"] == ano):
             return it
@@ -2205,6 +2252,14 @@ def _item_da_pauta(num: str, ano: str, itens) -> dict | None:
         for it in itens or ():
             if len(it["num"]) >= 4 and ano and it.get("ano") == ano and _parecido(num, it["num"]):
                 return it
+    if trecho and len(num) >= 3:
+        # número com um algarismo errado e sem o ano (ou o ano mal ouvido), mas logo depois vem o
+        # município ou o responsável de um item da pauta: é ele (se for um só)
+        achados = [it for it in itens or () if len(it["num"]) >= 4 and _parecido(num, it["num"])
+                   and (not ano or not it.get("ano") or it["ano"] == ano or it["num"] == num)
+                   and _cita_nomes(trecho, it)]
+        if len(achados) == 1:
+            return achados[0]
     return None
 
 
@@ -2540,7 +2595,10 @@ class Relatorias:
             antes = norm[max(0, m.start() - 45):m.start()]
             if _RETIRADA_RE.search(antes + " ") or re.search(r"\bvista\b[^.]{0,20}$", antes):
                 continue
-            item = _item_da_pauta(num, ano, itens)
+            ate = min(nas_bases[k + 1] if k + 1 < len(nas_bases) else len(base), nas_bases[k] + 350)
+            item = _item_da_pauta(num, ano, itens, base[nas_bases[k]:ate])   # só até o próximo "processo"
+            if item:
+                num, ano = item["num"], item.get("ano") or ano      # a pauta corrige o número mal ouvido
             atual = res[-1][1:3] if res else ((self.atual["num"], self.atual["ano"]) if self.atual else None)
             if atual and num == atual[0] and (not ano or not atual[1] or ano == atual[1]):
                 continue
@@ -2557,6 +2615,8 @@ class Relatorias:
                                    r"passamos|relat\w*|item \d+|agora|primeiro|ultimo)\b[^.]{0,25}$|"
                                    r"\b(?:como voto|e o voto|e o meu voto|e a proposta|e o relatorio|em seguida)\b"
                                    r"[^.]{0,30}$", antes))
+            if not deixa and _APENSADOS.search(norm[max(0, m.start() - 220):m.start()]):
+                continue      # "estão apensados os processos X e o processo Y": vão junto com o relatado
             if item or (ano and (natureza or deixa)) or (natureza and deixa):
                 res.append((nas_bases[k], num, ano or (item or {}).get("ano", ""), "pauta" if item else "fala", item))
         for av in avs or ():      # a pauta reconheceu o processo sem a palavra "processo" antes
@@ -2786,7 +2846,8 @@ class Relatorias:
 
     def resumo(self) -> dict:
         with self.lock:
-            itens = [{"id": r["id"], "rotulo": r["rotulo"], "t": round(r["t"], 2), "h": hms(r["t"]),
+            itens = [{"id": r["id"], "rotulo": r["rotulo"], "num": r["num"], "ano": r["ano"],
+                      "t": round(r["t"], 2), "h": hms(r["t"]),
                       "natureza": " / ".join(NATUREZAS[k] for k in r["naturezas"][:2]),
                       "ente": ENTES.get(r["ente"], ""), "municipio": r["municipio"], "exercicio": r["exercicio"],
                       "resultado": RESULTADOS.get(r["resultado"], ""), "tom": _TOM.get(r["resultado"], "neutro"),
@@ -3941,6 +4002,15 @@ padding:4px 10px}
 .chip.bom{background:var(--ok);border-color:var(--ok);color:#fff}
 .chip.ressalva{background:var(--alerta-borda);border-color:var(--alerta-borda);color:#000}
 .chip.n2{border-style:dashed}
+.chip.agora{background:var(--marca);border-color:var(--marca);color:#fff}
+#agora{margin:6px 0 0;padding:6px 10px;border-radius:10px;border:1px solid var(--marca);background:var(--cartao);
+display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px;cursor:pointer}
+#agora[hidden]{display:none}
+#agora .rot{font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--marca)}
+#agora .num{font-weight:800;font-size:16px;font-variant-numeric:tabular-nums}
+#agora .desc{flex-basis:100%;font-size:12.5px;color:var(--suave);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#agora.pauta{border-width:2px;background:var(--alerta);border-color:var(--alerta-borda)}
+.resumoPauta{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 2px}
 .item.agora{border-color:var(--marca);box-shadow:0 0 0 1px var(--marca)}
 .item .tre{font-size:12.5px;color:var(--suave);font-style:italic;margin-top:4px;line-height:1.35}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:130px;background:#000c;color:#fff;
@@ -3951,6 +4021,8 @@ padding:8px 14px;border-radius:8px;font-size:14px;z-index:30}
 <header id="cab">
   <div class="linha1"><span id="selo" class="selo">…</span><h1 id="titulo">Taqui</h1></div>
   <div id="situacao">Conectando…</div>
+  <div id="agora" hidden role="status" title="Toque para ver o começo no texto"><span class="rot" id="agRot">Em julgamento agora</span>
+    <span class="num" id="agNum"></span><span class="chip" id="agRes" hidden></span><div class="desc" id="agDesc"></div></div>
   <div id="alerta" role="alert" aria-live="assertive">
     <div class="topo"><span class="rotulo" id="alRotulo">Processo da pauta citado</span>
       <button class="fecha" id="alFecha" aria-label="Fechar aviso">×</button></div>
@@ -4406,19 +4478,61 @@ function desenhaPauta(){
   if(pauta.salva_em){const d = new Date(pauta.salva_em * 1000);
     caixa.append(el("p", "nota", "Salva em " + d.toLocaleDateString("pt-BR") + " às " +
       d.toLocaleTimeString("pt-BR", {hour: "2-digit", minute: "2-digit"}) + ". Toque num horário para ver o trecho."))}
+  const conta = {julgado: 0, agora: 0, vista: 0, retirado: 0, aguardando: 0};
+  const cards = [];
   for(const it of pauta.itens){
     const c = el("div", "item"), cab = el("div", "cab");
     cab.append(el("span", "num", "Proc. " + it.rotulo));
     const ms = (it.mencoes || []);
     const melhor = ms.reduce((a, m) => !a || ({talvez:1, provavel:2, forte:3}[m.forca] > {talvez:1, provavel:2, forte:3}[a.forca]) ? m : a, null);
-    cab.append(el("span", "chip " + (melhor ? melhor.forca : ""), melhor ? "citado" + (melhor.forca === "talvez" ? "?" : "") : "ainda não citado"));
+    const r = relDaPauta(it), st = situacaoPauta(r, melhor);
+    conta[st.grupo]++;
+    if(r && r.atual) c.classList.add("agora");
+    cab.append(el("span", "chip " + st.cls, st.txt));
     c.append(cab, el("div", "desc", it.curta || it.desc));
     if(it.relator) c.append(el("div", "rel", "Relator(a): " + it.relator));
-    if(ms.length){const m = el("div", "mencoes");
-      ms.forEach(x => {const b = el("button", "chip " + x.forca, x.h + " · " + FORCA[x.forca]); b.onclick = () => {fechaFolhas(); irPara(x.t)}; m.append(b)});
-      c.append(m)}
-    caixa.append(c);
+    const m = el("div", "mencoes");
+    if(r && r.falado){m.append(botaoTempo("relatado " + r.h, r.t, "forte"));
+      if(r.res_h) m.append(botaoTempo("decisão " + r.res_h, r.res_t))}
+    ms.forEach(x => {if(r && r.falado && Math.abs(x.t - r.t) < 60) return;
+      const b = el("button", "chip " + x.forca, x.h + " · " + FORCA[x.forca]); b.onclick = () => {fechaFolhas(); irPara(x.t)}; m.append(b)});
+    if(m.childNodes.length) c.append(m);
+    cards.push(c);
   }
+  const rs = el("div", "resumoPauta");
+  [["agora", "em julgamento", "agora"], ["julgado", "julgado(s)", "forte"], ["vista", "com vista", ""],
+   ["retirado", "retirado(s)", ""], ["aguardando", "aguardando", "n2"]].forEach(([k, txt, cls]) => {
+    if(conta[k]) rs.append(el("span", "chip " + cls, conta[k] + " " + txt))});
+  caixa.append(rs, ...cards);
+}
+function mesmoProc(it, r){return r.num === it.num && (!r.ano || !it.ano || r.ano === it.ano)}
+function relDaPauta(it){   // o relato mais recente deste processo da pauta
+  let achado = null;
+  if(rel) for(const r of rel.itens) if(mesmoProc(it, r) && (r.falado || r.situacao === "retirado")) achado = r;
+  return achado;
+}
+function situacaoPauta(r, melhor){
+  if(r && r.atual && !fim) return {grupo: "agora", cls: "agora", txt: modoSessao === "aovivo" ? "em julgamento agora" : "sendo relatado"};
+  if(r && r.situacao === "julgado") return {grupo: "julgado", cls: (r.tom || "") + (r.peso < 2 ? " n2" : ""), txt: r.resultado || "julgado"};
+  if(r && r.situacao === "vista") return {grupo: "vista", cls: "provavel", txt: "pedido de vista"};
+  if(r && r.situacao === "retirado") return {grupo: "retirado", cls: "", txt: "retirado de pauta"};
+  if(r && r.situacao === "indicio") return {grupo: "julgado", cls: "n2", txt: (r.resultado || "?") + " (indício)"};
+  if(r) return {grupo: "julgado", cls: "n2", txt: "relatado, voto não identificado"};
+  if(melhor) return {grupo: "aguardando", cls: melhor.forca, txt: "citado" + (melhor.forca === "talvez" ? "?" : "") + ", aguardando"};
+  return {grupo: "aguardando", cls: "", txt: "aguardando"};
+}
+function mostraAgora(){
+  const box = $("#agora"), r = rel && rel.itens.find(x => x.atual && x.falado);
+  if(!r || fim){box.hidden = true; return}
+  const naPauta = !!(pauta && pauta.itens.some(it => mesmoProc(it, r)));
+  box.hidden = false; box.classList.toggle("pauta", naPauta);
+  $("#agRot").textContent = (modoSessao === "aovivo" ? "Em julgamento agora" : "Processo sendo relatado") + (naPauta ? " · da sua pauta" : "");
+  $("#agNum").textContent = "Proc. " + r.rotulo;
+  const res = r.situacao !== "em andamento" && r.resultado ? r.resultado + (r.peso < 2 ? " (indício)" : "") : "";
+  $("#agRes").hidden = !res; $("#agRes").textContent = res;
+  $("#agRes").className = "chip " + (r.situacao === "julgado" ? r.tom : "") + (r.peso < 2 ? " n2" : "");
+  $("#agDesc").textContent = [r.natureza, r.municipio, "desde " + r.h].filter(Boolean).join(" · ");
+  box.onclick = () => irPara(r.t);
 }
 const EXEMPLOS = ["contas de governo desaprovadas", "contas de gestão da câmara regulares ou irregulares",
   "representações procedentes com multa", "recursos não providos", "pedidos de vista"];
@@ -4630,16 +4744,16 @@ async function puxa(){
         else if(!termo) $("#novos").style.display = "block";
       }
       const pautaAntes = JSON.stringify(pauta);
-      pauta = j.pauta; if(JSON.stringify(pauta) !== pautaAntes){desenhaPauta(); marcaCitados()}
+      pauta = j.pauta; if(JSON.stringify(pauta) !== pautaAntes){desenhaPauta(); marcaCitados(); mostraAgora()}
       if(j.tem){tem = j.tem; $("#btPauta").hidden = !tem.pauta; vazio.querySelector("#vazioPauta").hidden = !tem.pauta;
         $("#secaoTCE").hidden = !tem.filtros; $("#secaoPalavras").hidden = !tem.palavras;
         $("#btFiltros").hidden = !tem.filtros && !tem.palavras}
-      if(j.relatorias){rel = j.relatorias; relV = rel.v; desenhaFiltros(); marcaProcessos()}
+      if(j.relatorias){rel = j.relatorias; relV = rel.v; desenhaFiltros(); marcaProcessos(); desenhaPauta(); mostraAgora()}
       if(j.palavras){palavras = j.palavras; palV = palavras.v; desenhaPalavras(); if(montaPalRx()) refazLista()}
       if(j.assuntos){const ch = JSON.stringify(j.assuntos);
         if(ch !== assChave){assChave = ch; assuntos = j.assuntos; desenhaAssuntos(); marcaAssuntos()}}
       trataAlertas(j.alertas || []);
-      mostraSituacao(j.situacao); fim = !!j.situacao.fim;
+      mostraSituacao(j.situacao); if(!fim && j.situacao.fim){fim = true; mostraAgora()} fim = !!j.situacao.fim;
     }catch(e){
       falhas++;
       if(falhas > 2){$("#selo").className = "selo"; $("#selo").textContent = "desligado";
@@ -5168,6 +5282,42 @@ class Parada:
             raise KeyboardInterrupt
 
 
+ATRASO_TROCA = float(os.environ.get("TCE_ATRASO_TROCA", "150"))   # s de atraso da live -> modelo menor
+
+
+def aliviar_whisper(whisper: Whisper) -> bool:
+    """O sistema matou o whisper de novo: usa metade dos núcleos (menos calor e menos chance de
+    o Android ver o Taqui como 'programa pesado')."""
+    if whisper.threads <= 1:
+        return False
+    whisper.threads = max(1, whisper.threads // 2)
+    avisar(f"   (usando {whisper.threads} núcleo(s) a partir de agora, para aliviar o "
+           f"{'celular' if TERMUX else 'computador'})")
+    return True
+
+
+def repetir_bloco(whisper: Whisper, erro_inicial: RuntimeError, fazer):
+    """Vídeo gravado ou arquivo: um trecho falhou (normalmente o sistema matou o whisper).
+    Espera, tenta de novo com menos núcleos e só desiste depois de mais duas rodadas."""
+    e = erro_inicial
+    esperas = [float(x) for x in os.environ.get("TCE_ESPERA_REPETIR", "15 45").split()]
+    for espera in esperas:
+        avisar(f"   (o whisper parou neste trecho: {str(e)[-200:]})")
+        aliviar_whisper(whisper)
+        avisar(f"   (tentando este trecho de novo em {espera:.0f} s...)")
+        time.sleep(espera)
+        try:
+            return fazer()
+        except RuntimeError as e2:
+            if "Illegal instruction" in str(e2):
+                raise
+            e = e2
+    dica = "\n   O que já foi transcrito está salvo. Para continuar de onde parou: tce continuar"
+    if TERMUX:
+        dica += "\n   Se o Android estiver fechando o Termux ou o whisper: tce celular"
+    raise RuntimeError(f"{e}{dica}")
+
+
 def transcrever(fonte, whisper: Whisper, escritor: Escritor, estado: Estado, *,
                 sessao: str, inicio: float = 0.0, total: float | None = None,
                 bloco: float = 300.0, prompt_base: str = "", ao_vivo: bool = False,
@@ -5209,6 +5359,9 @@ def transcrever(fonte, whisper: Whisper, escritor: Escritor, estado: Estado, *,
     eventos_feitos = int(estado.get("eventos_feitos", 0))
     t_inicio = time.time()
     processado_agora = 0.0
+    falhas_seguidas = 0
+    atrasos: list[float] = []
+    t_troca = 0.0
     wav = os.path.join(sessao, "bloco.wav")
 
     while True:
@@ -5240,15 +5393,24 @@ def transcrever(fonte, whisper: Whisper, escritor: Escritor, estado: Estado, *,
             gravar_wav(wav, pcm)
             if previa and painel is not None:
                 painel.atualizar(etapa=f"transcrevendo de {hms(pos)} a {hms(fim_bloco)}…", previa=[])
+            def fazer():
+                return whisper.transcrever(wav, montar_prompt(prompt_base, contexto), dur_bloco,
+                                           ao_segmento if previa else None)
             try:
-                brutos = whisper.transcrever(wav, montar_prompt(prompt_base, contexto), dur_bloco,
-                                             ao_segmento if previa else None)
+                brutos = fazer()
+                falhas_seguidas = 0
             except RuntimeError as e:
-                # ao vivo, um bloco com erro não pode parar a captura: marca e segue
-                if not ao_vivo or "Illegal instruction" in str(e):
+                if "Illegal instruction" in str(e):
                     raise
-                falhou = str(e)
-                brutos = []
+                if ao_vivo:
+                    # ao vivo, um bloco com erro não pode parar a captura: marca e segue
+                    falhou = str(e)
+                    brutos = []
+                    falhas_seguidas += 1
+                    if falhas_seguidas >= 2:
+                        aliviar_whisper(whisper)
+                else:
+                    brutos = repetir_bloco(whisper, e, fazer)
             segs = limpeza.filtrar([(pos + a, pos + b, tx) for a, b, tx in brutos])
         pars = agrupar_paragrafos(segs)
         if falhou:
@@ -5301,6 +5463,7 @@ def transcrever(fonte, whisper: Whisper, escritor: Escritor, estado: Estado, *,
         pos = fim_bloco
         estado.atualizar(processado=pos, txt_bytes=escritor.tamanho(),
                          contexto=contexto[-300:], eventos_feitos=eventos_feitos)
+        andamento_atualizar(pos=round(pos, 1))
 
         if mostrar_texto:
             for t, tx in pars:
@@ -5323,6 +5486,21 @@ def transcrever(fonte, whisper: Whisper, escritor: Escritor, estado: Estado, *,
         vel = processado_agora / decorrido
         if ao_vivo and captura is not None:
             atraso = max(0.0, captura.segundos_gravados() - pos)
+            atrasos = (atrasos + [atraso])[-2:]
+            if (captura.ativa and len(atrasos) == 2 and min(atrasos) > ATRASO_TROCA
+                    and time.time() - t_troca > 600):
+                menor = modelo_menor(whisper.modelo)
+                if menor:
+                    whisper.modelo = menor
+                    t_troca = time.time()
+                    nome_m = os.path.basename(menor).replace("ggml-", "").replace(".bin", "")
+                    nota = (f"[o aparelho estava atrasando {hms(atraso)}: daqui em diante o Taqui usa o "
+                            f"modelo {nome_m}, mais rápido; o áudio está gravado inteiro para a versão fiel]")
+                    escritor.paragrafos([(pos, nota)])
+                    if painel is not None:
+                        painel.adicionar([(pos, nota)])
+                    avisar(f">> O aparelho estava atrasando {hms(atraso)}: passei para o modelo {nome_m}, "
+                           "mais rápido, para alcançar a live.")
             situacao = "gravando" if captura.ativa else "captura encerrada"
             linha = f"   -- ao vivo ({situacao}): transcrito até {hms(pos)}, atraso {hms(atraso)}"
             if atraso > 300 and captura.ativa:
@@ -5355,6 +5533,29 @@ def transcrever(fonte, whisper: Whisper, escritor: Escritor, estado: Estado, *,
     except OSError:
         pass
     return pos
+
+
+def _nivel_modelo(nome: str) -> int | None:
+    n = os.path.basename(nome).lower().replace("ggml-", "")
+    for i, pref in enumerate(("large-v3-turbo", "large", "medium", "small", "base", "tiny")):
+        if n.startswith(pref):
+            return i
+    return None
+
+
+def modelo_menor(caminho: str) -> str | None:
+    """Ao vivo, se o aparelho não dá conta: o próximo modelo mais leve que já está baixado
+    (até o base; o tiny erra demais em português)."""
+    atual = _nivel_modelo(caminho)
+    if atual is None or atual >= 4:
+        return None
+    pasta = os.path.dirname(os.path.abspath(caminho))
+    opcoes = (["ggml-small-q8_0.bin", "ggml-small.bin"] if atual < 3 else []) + ["ggml-base-q8_0.bin", "ggml-base.bin"]
+    for nome in opcoes:
+        c = os.path.join(pasta, nome)
+        if os.path.isfile(c) and os.path.getsize(c) > 10_000_000:
+            return c
+    return None
 
 
 def modelo_rapido(a) -> str:
@@ -5456,7 +5657,8 @@ def rodape(pos: float, segundos_gastos: float, completo: bool = True) -> list[st
         return ["", LINHA,
                 f"Fim. {hms(pos)} de áudio transcritos em {duracao_humana(segundos_gastos)} "
                 f"({dt.datetime.now():%d/%m/%Y %H:%M})."]
-    return ["", f"[Transcrição interrompida em {hms(pos)}. Para continuar, rode o mesmo comando de novo.]"]
+    return ["", f"[Transcrição interrompida em {hms(pos)}. Para continuar de onde parou: tce continuar "
+                "(ou rode o mesmo comando de novo).]"]
 
 
 # ----------------------------------------------------------------------------
@@ -5567,6 +5769,7 @@ def executar(a, fonte_fabrica, *, estado: Estado, sessao: str, titulo: str, sufi
     escritor = Escritor(txt, cab, bytes_validos)
     if bytes_validos is None:
         estado.atualizar(txt_bytes=escritor.tamanho())
+    andamento_atualizar(titulo=titulo, txt=txt, tipo=sufixo, pos=round(inicio, 1))
     avisar(f">> Salvando em: {txt}")
     pauta = preparar_pauta(a, nova=bytes_validos is None or not ao_vivo, ao_vivo=ao_vivo)
     relatorias = preparar_relatorias(a)
@@ -5848,6 +6051,10 @@ def cmd_aovivo(a) -> int:
                     nota_tempo="Os tempos [hh:mm:ss] contam a partir do início da gravação pelo celular.")
     if "-bs" not in (a.whisper_extra or "") and "--beam-size" not in (a.whisper_extra or ""):
         a.whisper_extra = ("-bs 1 " + (a.whisper_extra or "")).strip()   # rascunho: decodificação rápida
+    if "-nf" not in (a.whisper_extra or "").split() and "--no-fallback" not in (a.whisper_extra or ""):
+        # sem refazer o trecho difícil com outra "temperatura" (até 5 vezes): cada bloco leva
+        # sempre mais ou menos o mesmo tempo e a live não acumula atraso
+        a.whisper_extra = ((a.whisper_extra or "") + " -nf").strip()
     parada = Parada(lambda: (captura.parar.set(), captura.matar()))
     parada.instalar()
     captura.start()
@@ -6249,6 +6456,35 @@ def cmd_velocidade(a) -> int:
     # com o VAD, como na transcrição de verdade (ele também custa tempo)
     vad = a.vad_modelo if a.vad_modelo and os.path.isfile(a.vad_modelo) else None
     sem_gpu = " (sem GPU)" if ("-ng" in base_extra or "--no-gpu" in base_extra) else ""
+    nucleos = sorted({int(x) for x in (a.nucleos or "").replace(",", " ").split() if x.isdigit() and int(x) > 0})
+    if nucleos and a.modelos:
+        nome, _, caminho = a.modelos[0].partition("=")
+        if os.path.isfile(caminho):
+            avisar(f"Quantos núcleos deixam o {nome} (o da live) mais rápido neste aparelho:")
+            ao_vivo = base_extra + ["-bs", "1", "-nf"]
+            try:
+                Whisper(a.whisper, caminho, vad, max(nucleos), "en", ao_vivo).transcrever(wav, "", dur)  # aquece
+            except RuntimeError:
+                pass
+            medidas = []
+            for n in nucleos:
+                t = time.time()
+                try:
+                    Whisper(a.whisper, caminho, vad, n, "en", ao_vivo).transcrever(wav, "", dur)
+                except RuntimeError as e:
+                    avisar(f"  {n} núcleos: falhou ({str(e)[-120:]})")
+                    continue
+                fator = dur / max(0.001, time.time() - t)
+                medidas.append((fator, n))
+                avisar(f"  {n} núcleos: {fator:4.1f}x")
+                print(f"NUCLEOS {n} {fator:.2f}", flush=True)
+            if medidas:
+                melhor_fator, melhor = max(medidas)
+                # empate técnico (5%): fica com menos núcleos (menos calor, menos bateria)
+                melhor = min(n for f, n in medidas if f >= 0.95 * melhor_fator)
+                avisar(f"  -> melhor: {melhor} núcleos\n")
+                print(f"MELHOR_NUCLEOS {melhor}", flush=True)
+                a.threads = melhor
     avisar(f"Teste com {dur:.0f} s de fala, {a.threads} threads{sem_gpu}:\n")
     for item in a.modelos:
         nome, _, caminho = item.partition("=")
@@ -6721,6 +6957,182 @@ def opcoes_comuns(p: argparse.ArgumentParser) -> None:
     p.add_argument("--sufixo", default=None)
 
 
+# ----------------------------------------------------------------------------
+# transcrição em andamento: se o Android fechar o Termux no meio, a próxima vez avisa
+# ----------------------------------------------------------------------------
+
+LONGOS = ("aovivo", "gravada", "arquivo", "fiel")
+_ANDAMENTO: dict = {}
+_SINAL_FIM = ""        # o motivo, quando o terminal some no meio (SIGHUP)
+
+
+def _pasta_andamento(dados: str) -> str:
+    return os.path.join(dados, "andamento")
+
+
+def _hora_boot() -> float | None:
+    """Quando o aparelho ligou (para saber se ele desligou ou reiniciou no meio)."""
+    try:
+        with open("/proc/uptime", encoding="ascii") as f:
+            return time.time() - float(f.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _processo_vivo(pid: int) -> bool:
+    if WINDOWS or pid <= 0 or pid == os.getpid():
+        return False      # (no Windows, os.kill(pid, 0) encerraria o processo)
+    if os.path.isdir("/proc/self"):
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                return b"motor.py" in f.read()
+        except OSError:
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _gravar_andamento() -> None:
+    c = _ANDAMENTO.get("caminho")
+    if c:
+        try:
+            salvar_json(c, {k: v for k, v in _ANDAMENTO.items() if k != "caminho"})
+        except Exception:  # noqa: BLE001 - o registro nunca atrapalha a transcrição
+            pass
+
+
+def andamento_iniciar(a) -> None:
+    if WINDOWS:
+        return
+    try:
+        pasta = _pasta_andamento(a.dados)
+        os.makedirs(pasta, exist_ok=True)
+    except OSError:
+        return
+    entrada = getattr(a, "url", None) or getattr(a, "entrada", None) or getattr(a, "sessao_aovivo", None)
+    _ANDAMENTO.clear()
+    _ANDAMENTO.update(caminho=os.path.join(pasta, f"{os.getpid()}.json"), pid=os.getpid(),
+                      cmd=a.cmd, entrada=entrada or "", inicio=time.time(), batida=time.time(),
+                      boot=_hora_boot())
+    _gravar_andamento()
+
+    def bater():          # marca a hora a cada minuto (blocos longos levam vários minutos)
+        while _ANDAMENTO.get("caminho"):
+            time.sleep(60)
+            if _ANDAMENTO.get("caminho"):
+                _ANDAMENTO["batida"] = time.time()
+                _gravar_andamento()
+    threading.Thread(target=bater, daemon=True).start()
+
+
+def andamento_atualizar(**kw) -> None:
+    if not _ANDAMENTO.get("caminho"):
+        return
+    _ANDAMENTO.update(kw)
+    _ANDAMENTO["batida"] = time.time()
+    _gravar_andamento()
+
+
+def andamento_fim() -> None:
+    c = _ANDAMENTO.get("caminho")
+    if not c:
+        return
+    if _SINAL_FIM:          # o terminal sumiu: fica registrado para avisar na próxima vez
+        andamento_atualizar(fim=time.time(), motivo=_SINAL_FIM)
+    else:
+        try:
+            os.remove(c)
+        except OSError:
+            pass
+    _ANDAMENTO.clear()
+
+
+_NOME_CMD = {"aovivo": "AO VIVO", "gravada": "vídeo gravado", "arquivo": "arquivo", "fiel": "versão fiel"}
+
+
+def checar_queda(dados: str, mostrar: bool = True) -> list[dict]:
+    """Transcrições que pararam de repente (o Android fechou o Termux, o aparelho desligou ou o
+    terminal foi fechado). Avisa uma vez só e guarda no histórico (quedas.log)."""
+    achadas = []
+    for c in sorted(glob.glob(os.path.join(_pasta_andamento(dados), "*.json"))):
+        d = ler_json(c, None)
+        if isinstance(d, dict) and not d.get("motivo") and _processo_vivo(int(d.get("pid") or 0)):
+            continue                      # ainda rodando (em outra janela)
+        try:
+            os.remove(c)
+        except OSError:
+            pass
+        if not isinstance(d, dict):
+            continue
+        if not d.get("motivo"):
+            boot, agora = d.get("boot"), _hora_boot()
+            if boot and agora and abs(agora - boot) > 120:
+                d["motivo"] = "o aparelho desligou ou reiniciou"
+            elif TERMUX:
+                d["motivo"] = "o Android fechou o Termux (ou o Taqui) sem avisar"
+            else:
+                d["motivo"] = "o programa foi fechado de repente"
+        achadas.append(d)
+    if not achadas:
+        return achadas
+    try:
+        with open(os.path.join(dados, "quedas.log"), "a", encoding="utf-8") as f:
+            for d in achadas:
+                ini = dt.datetime.fromtimestamp(float(d.get("inicio") or time.time()))
+                parou = dt.datetime.fromtimestamp(float(d.get("fim") or d.get("batida") or time.time()))
+                f.write(f"{ini:%d/%m/%Y} | {ini:%H:%M} até {parou:%H:%M} | "
+                        f"{_NOME_CMD.get(d.get('cmd'), d.get('cmd'))} | "
+                        f"{(d.get('titulo') or d.get('entrada') or '')[:80]} | {d['motivo']}\n")
+    except (OSError, ValueError):
+        pass
+    if mostrar:
+        for d in achadas:
+            try:
+                ini = float(d.get("inicio") or 0)
+                parou = float(d.get("fim") or d.get("batida") or ini)
+                quando = dt.datetime.fromtimestamp(parou)
+                dur = duracao_humana(parou - ini) if parou > ini else ""
+            except (TypeError, ValueError, OverflowError, OSError):
+                quando, dur = dt.datetime.now(), ""
+            nome = d.get("titulo") or d.get("entrada") or ""
+            avisar("")
+            avisar(f">> ATENÇÃO: a transcrição anterior ({_NOME_CMD.get(d.get('cmd'), d.get('cmd'))}"
+                   + (f": {nome[:60]}" if nome else "") + ")")
+            avisar(f"   parou de repente às {quando:%H:%M} do dia {quando:%d/%m}"
+                   + (f", depois de {dur}" if dur else "") + f": {d['motivo']}.")
+            if d.get("pos"):
+                avisar(f"   Ela tinha transcrito até {hms(float(d['pos']))} e isso está salvo.")
+            avisar("   Para continuar de onde parou: tce continuar")
+            if TERMUX:
+                avisar("   Para o Android não fechar mais (uma vez só, ~2 minutos): tce celular")
+        avisar("")
+    return achadas
+
+
+def registrar_erro(e: BaseException) -> str:
+    """Erro inesperado: guarda o detalhe num arquivo para o suporte (o texto já está salvo)."""
+    import traceback
+    dados = os.environ.get("TCE_DADOS", os.path.expanduser("~/.local/share/tce"))
+    caminho = os.path.join(dados, "erros.log")
+    try:
+        os.makedirs(dados, exist_ok=True)
+        if os.path.exists(caminho) and os.path.getsize(caminho) > 300_000:
+            os.replace(caminho, caminho + ".antigo")
+        with open(caminho, "a", encoding="utf-8") as f:
+            f.write(f"\n==== {dt.datetime.now():%d/%m/%Y %H:%M:%S} · Taqui {VERSAO} · "
+                    f"Python {sys.version.split()[0]} · {sys.platform}\n")
+            f.write("comando: " + " ".join(shlex.quote(x) for x in sys.argv[1:]) + "\n")
+            f.write("".join(traceback.format_exception(type(e), e, e.__traceback__)))
+        return caminho
+    except OSError:
+        return ""
+
+
 def principal(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="motor.py", description="Taqui (TCE Transcritor) - motor")
     ap.add_argument("--versao", action="version", version=VERSAO)
@@ -6736,6 +7148,9 @@ def principal(argv=None) -> int:
     p.add_argument("--rapido", action="store_true", help="para no primeiro que funcionar")
     p.add_argument("--jeito", default=None, help="testa só este jeito (ex.: cookies)")
     opcoes_youtube(p)
+
+    p = sub.add_parser("queda", help="avisa se a última transcrição parou de repente")
+    p.add_argument("--dados", default=os.environ.get("TCE_DADOS", os.path.expanduser("~/.local/share/tce")))
 
     p = sub.add_parser("cookies", help="instala o cookies.txt da sua conta do YouTube")
     p.add_argument("arquivo", nargs="?", default=None, help="cookies.txt exportado (padrão: o mais recente do Download)")
@@ -6805,6 +7220,7 @@ def principal(argv=None) -> int:
 
     p = sub.add_parser("velocidade", help="mede a velocidade dos modelos neste aparelho")
     p.add_argument("--amostra", required=True)
+    p.add_argument("--nucleos", default="", help='testa estes números de núcleos no 1º modelo (ex.: "2 4 6 8")')
     p.add_argument("modelos", nargs="+", help="nome=caminho")
     opcoes_comuns(p)
 
@@ -6867,7 +7283,20 @@ def principal(argv=None) -> int:
                "nuvem-baixar": cmd_nuvem_baixar, "youtube-teste": cmd_youtube_teste,
                "cookies": cmd_cookies, "pauta": cmd_pauta, "filtro": cmd_filtro,
                "relatorias": cmd_relatorias, "analisar": cmd_relatorias, "palavra": cmd_palavra}
-    return funcoes[a.cmd](a)
+    if a.cmd in LONGOS or a.cmd == "queda":
+        try:
+            checar_queda(a.dados)
+        except Exception:  # noqa: BLE001 - o aviso nunca impede de começar
+            pass
+    if a.cmd == "queda":
+        return 0
+    if a.cmd in LONGOS:
+        andamento_iniciar(a)
+    try:
+        return funcoes[a.cmd](a)
+    finally:
+        if a.cmd in LONGOS:
+            andamento_fim()
 
 
 def _sigterm(sig, frame):
@@ -6875,10 +7304,36 @@ def _sigterm(sig, frame):
     raise KeyboardInterrupt
 
 
+def _sighup(sig, frame):
+    """O terminal sumiu (o Termux foi fechado ou o Android matou o bash): salva e encerra sem
+    escrever na tela, que não existe mais. Na próxima vez o Taqui avisa e 'tce continuar' segue."""
+    global _SINAL_FIM
+    _SINAL_FIM = "o Termux (ou o terminal) foi fechado no meio"
+    try:
+        nulo = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(nulo, 1)
+        os.dup2(nulo, 2)
+    except OSError:
+        pass
+    raise KeyboardInterrupt
+
+
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, _sigterm)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, _sighup)
     try:
         sys.exit(principal())
     except KeyboardInterrupt:
         avisar("\n>> Interrompido.")
         sys.exit(130)
+    except Exception as e:  # noqa: BLE001 - erro inesperado: guarda o detalhe e explica
+        caminho = registrar_erro(e)
+        try:
+            erro(f"Erro inesperado no Taqui: {e}")
+            avisar("   O que já foi transcrito está salvo. Para continuar de onde parou: tce continuar")
+            if caminho:
+                avisar(f"   O detalhe do erro ficou em: {caminho}")
+        except Exception:  # noqa: BLE001
+            pass
+        sys.exit(1)

@@ -5,6 +5,13 @@ FALSO_FALAS     arquivo com uma fala por linha (usadas em ordem, uma por segment
 FALSO_CONTADOR  arquivo que guarda quantas falas já foram usadas
 FALSO_VAD=1     como o VAD: trecho de 6 s em silêncio não vira segmento
 FALSO_LOG       arquivo onde anota "nome-do-wav duração" de cada chamada
+FALSO_THREADS_LOG  arquivo onde anota o número de núcleos (-t) de cada chamada
+FALSO_FALHAR=N  as N primeiras chamadas morrem como se o Android as matasse (SIGKILL);
+                FALSO_FALHAR_CONT guarda quantas já morreram
+FALSO_LENTO=S   espera S segundos a mais em cada chamada (para interromper no meio)
+FALSO_ESPERA_POR_NUCLEO="2=0.6 4=0.2"  espera conforme o número de núcleos (-t), para o teste
+                que escolhe quantos núcleos usar
+FALSO_ARGS_LOG  arquivo onde anota os argumentos de cada chamada
 Como o de verdade, imprime cada segmento na hora ("[00:00:00.000 --> 00:00:06.000]  texto").
 As amostras da busca do início da fala (amostra.wav) não gastam as falas de FALSO_FALAS.
 """
@@ -17,6 +24,27 @@ import time
 import wave
 
 a = sys.argv[1:]
+if os.environ.get("FALSO_THREADS_LOG"):
+    with open(os.environ["FALSO_THREADS_LOG"], "a") as f:
+        f.write((a[a.index("-t") + 1] if "-t" in a else "?") + "\n")
+if os.environ.get("FALSO_FALHAR"):
+    _cf = os.environ.get("FALSO_FALHAR_CONT") or os.path.join(tempfile.gettempdir(), "whisper-falso.falhas")
+    try:
+        _k = int(open(_cf).read())
+    except Exception:
+        _k = 0
+    if _k < int(os.environ["FALSO_FALHAR"]):
+        open(_cf, "w").write(str(_k + 1))
+        import signal
+        os.kill(os.getpid(), signal.SIGKILL)
+if os.environ.get("FALSO_LENTO"):
+    time.sleep(float(os.environ["FALSO_LENTO"]))
+if os.environ.get("FALSO_ESPERA_POR_NUCLEO") and "-t" in a:
+    _esperas = dict(x.split("=") for x in os.environ["FALSO_ESPERA_POR_NUCLEO"].split())
+    time.sleep(float(_esperas.get(a[a.index("-t") + 1], "0")))
+if os.environ.get("FALSO_ARGS_LOG"):
+    with open(os.environ["FALSO_ARGS_LOG"], "a") as f:
+        f.write(" ".join(a) + "\n")
 wav = a[a.index("-f") + 1]
 base = a[a.index("-of") + 1]
 with wave.open(wav) as w:

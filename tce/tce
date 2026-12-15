@@ -137,7 +137,39 @@ garantir_modelo() {  # garantir_modelo NOME -> imprime o caminho
 
 motor() { "$PY" "$MOTOR" "$@"; }
 
+config_definir() {  # config_definir CHAVE VALOR -> grava em ~/.config/tce/config
+  mkdir -p "$(dirname "$TCE_CONFIG")" && touch "$TCE_CONFIG"
+  if grep -q "^$1=" "$TCE_CONFIG"; then
+    sed -i.bak "s/^$1=.*/$1=$2/" "$TCE_CONFIG" && rm -f "$TCE_CONFIG.bak"
+  else
+    printf '\n%s=%s\n' "$1" "$2" >> "$TCE_CONFIG"
+  fi
+}
+
+lembrar() {  # lembrar COMANDO ARGS... -> se não terminar, 'tce continuar' repete
+  mkdir -p "$TCE_DADOS" 2>/dev/null
+  { printf '%q ' "$@"; echo; } > "$TCE_DADOS/ultimo_comando" 2>/dev/null || true
+}
+esquecer_se_terminou() {  # esquecer_se_terminou CODIGO -> devolve o mesmo código
+  [ "$1" -eq 0 ] && rm -f "$TCE_DADOS/ultimo_comando"
+  return "$1"
+}
+
+android_sdk() { getprop ro.build.version.sdk 2>/dev/null | tr -cd '0-9'; }
+trava_desligada() {  # a "trava de processos filhos" do Android 12+ já está desligada?
+  [ "$(getprop persist.sys.fflag.override.settings_enable_monitor_phantom_procs 2>/dev/null)" = "false" ]
+}
+dica_celular() {  # uma linha, só no celular, até o 'tce celular' ser feito
+  [ "$APARELHO" = "celular" ] || return 0
+  [ -f "$TCE_DADOS/celular_ok" ] && return 0
+  local sdk; sdk="$(android_sdk)"
+  [ -n "$sdk" ] && [ "$sdk" -ge 31 ] || return 0
+  trava_desligada && return 0
+  echo "Dica: para o Android não fechar o Termux no meio, rode uma vez: tce celular"
+}
+
 segurar_tela() {  # mantém o processador acordado com a tela apagada (Termux) / sem dormir (Mac)
+  dica_celular
   command -v termux-wake-lock >/dev/null 2>&1 && termux-wake-lock 2>/dev/null || true
   if command -v caffeinate >/dev/null 2>&1; then caffeinate -i -w $$ >/dev/null 2>&1 & fi
 }
@@ -191,10 +223,19 @@ cmd_aovivo() {
   [ -n "$link" ] || { falha "Sem link."; return 1; }
   local modelo; modelo="$(garantir_modelo "$MODELO_AOVIVO")" || return 1
   titulo "AO VIVO - modelo $MODELO_AOVIVO"
+  case "$MODELO_AOVIVO" in
+    base|tiny) ;;
+    *) if [ ! -s "$MODELOS_DIR/ggml-base-q8_0.bin" ] && [ -z "${TCE_SEM_BASE:-}" ]; then
+         echo "(baixando também o modelo base, 82 MB, uma vez só: se o $APARELHO atrasar, o Taqui troca sozinho)"
+         ( baixar "$HF/ggml-base-q8_0.bin" "$MODELOS_DIR/ggml-base-q8_0.bin" >/dev/null 2>&1 & )
+       fi ;;
+  esac
   segurar_tela
   rm -f "$TCE_DADOS/ultima_live"
+  lembrar aovivo "$link" "${@:2}"
   motor aovivo "$link" --modelo "$modelo" --nome-modelo "$MODELO_AOVIVO" "${@:2}"
   local rc=$?
+  if [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ]; then rm -f "$TCE_DADOS/ultimo_comando"; fi
   if [ "$rc" -eq 3 ]; then
     echo
     negrito "Este vídeo já foi gravado (não está ao vivo). O que fazer?"
@@ -255,8 +296,10 @@ cmd_gravada() {
   local modelo; modelo="$(garantir_modelo "$MODELO_FIEL")" || return 1
   titulo "VÍDEO GRAVADO - versão fiel (modelo $MODELO_FIEL)"
   segurar_tela
+  lembrar gravada "$link" "${@:2}"
   motor gravada "$link" --modelo "$modelo" --nome-modelo "$MODELO_FIEL" "${@:2}"
   local rc=$?
+  if [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ]; then rm -f "$TCE_DADOS/ultimo_comando"; fi
   if [ "$rc" -eq 3 ]; then
     read -r -p "Ela está ao vivo. Transcrever AO VIVO agora? [S/n] " r
     case "${r:-s}" in n|N) return 0 ;; esac
@@ -272,8 +315,10 @@ cmd_rapida() {  # vídeo gravado, mas com o modelo da live (bem mais rápido)
   local modelo; modelo="$(garantir_modelo "$MODELO_AOVIVO")" || return 1
   titulo "VÍDEO GRAVADO - versão rápida (modelo $MODELO_AOVIVO)"
   segurar_tela
+  lembrar rapida "$link" "${@:2}"
   motor gravada "$link" --modelo "$modelo" --nome-modelo "$MODELO_AOVIVO" \
         --sufixo "RÁPIDA" --tipo "VÍDEO GRAVADO (versão rápida)" "${@:2}"
+  esquecer_se_terminou $?
 }
 
 escolher_arquivo() {  # lista os vídeos/áudios mais recentes do aparelho e devolve o escolhido
@@ -328,7 +373,9 @@ cmd_arquivo() {
   local modelo; modelo="$(garantir_modelo "$MODELO_FIEL")" || return 1
   titulo "ARQUIVO - modelo $MODELO_FIEL"
   segurar_tela
+  lembrar arquivo "$arq" "${@:2}"
   motor arquivo "$arq" --modelo "$modelo" --nome-modelo "$MODELO_FIEL" "${@:2}"
+  esquecer_se_terminou $?
 }
 
 cmd_arquivo_compartilhado() {  # chamado pelo "Compartilhar > Termux" de um arquivo
@@ -364,7 +411,175 @@ cmd_fiel() {
   local modelo; modelo="$(garantir_modelo "$MODELO_FIEL")" || return 1
   titulo "VERSÃO FIEL da live gravada (modelo $MODELO_FIEL)"
   segurar_tela
+  lembrar fiel "${1:-}" "${@:2}"
   motor fiel ${1:+"$1"} --modelo "$modelo" --nome-modelo "$MODELO_FIEL" "${@:2}"
+  esquecer_se_terminou $?
+}
+
+cmd_continuar() {  # repete a última transcrição que não terminou (ela segue de onde parou)
+  local f="$TCE_DADOS/ultimo_comando" linha c
+  local -a partes=()
+  if [ ! -s "$f" ]; then
+    echo "Nada para continuar: a última transcrição terminou (ou nenhuma foi começada aqui)."
+    return 0
+  fi
+  linha="$(head -1 "$f")"
+  eval "partes=($linha)"          # gravado com printf %q pelo próprio tce
+  c="${partes[0]:-}"
+  case "$c" in
+    aovivo|gravada|rapida|arquivo|fiel)
+      echo "Continuando de onde parou: tce ${partes[*]}"
+      "cmd_$c" "${partes[@]:1}" ;;
+    *) falha "Não sei continuar isto: $linha"; rm -f "$f"; return 1 ;;
+  esac
+}
+
+abrir_tela_android() {  # abrir_tela_android AÇÃO [DADO] -> abre uma tela das Configurações
+  command -v am >/dev/null 2>&1 || return 1
+  if [ -n "${2:-}" ]; then am start -a "$1" -d "$2" >/dev/null 2>&1
+  else am start -a "$1" >/dev/null 2>&1; fi
+}
+
+desligar_trava_adb() {  # desligar_trava_adb CONFERIR ESPERADO COMANDO... (depuração por Wi-Fi)
+  local conferir="$1" esperado="$2"; shift 2
+  if ! command -v adb >/dev/null 2>&1; then
+    echo "Instalando o adb (pacote android-tools)..."
+    pkg install -y android-tools >/dev/null 2>&1 || true
+    command -v adb >/dev/null 2>&1 || { falha "Não consegui instalar. Rode: pkg install android-tools"; return 1; }
+  fi
+  cat <<EOF
+
+Vamos usar a "Depuração por Wi-Fi" do próprio celular (não precisa de computador;
+precisa estar conectado num Wi-Fi):
+ 1. Divida a tela: o Termux numa metade e as Configurações na outra (ou abra as
+    Configurações em janela flutuante). Se sair da tela do código, ele some.
+ 2. Configurações > Sistema > Opções do desenvolvedor > Depuração por Wi-Fi:
+    ligue e toque no nome para entrar.
+ 3. Toque em "Parear o dispositivo com um código de pareamento".
+    Aparecem um CÓDIGO de 6 números e um endereço como 192.168.0.10:37123.
+EOF
+  local porta codigo porta2 saida alvo c valor
+  read -r -p "PORTA do pareamento (os números depois dos dois pontos): " porta || return 1
+  read -r -p "CÓDIGO de 6 números: " codigo || return 1
+  porta="$(printf '%s' "$porta" | tr -cd '0-9')"; codigo="$(printf '%s' "$codigo" | tr -cd '0-9')"
+  if [ -z "$porta" ] || [ -z "$codigo" ]; then falha "Faltou a porta ou o código."; return 1; fi
+  saida="$(adb pair "127.0.0.1:$porta" "$codigo" 2>&1)"
+  if ! printf '%s' "$saida" | grep -qi "success"; then
+    falha "O pareamento não deu certo: $saida"
+    echo "Confira a porta e o código (o código muda a cada vez) e rode de novo: tce celular"
+    return 1
+  fi
+  echo "Pareado!"
+  echo "Agora volte à tela 'Depuração por Wi-Fi' e veja 'Endereço IP e porta'."
+  read -r -p "PORTA que aparece lá (é outra, diferente da do pareamento): " porta2 || return 1
+  porta2="$(printf '%s' "$porta2" | tr -cd '0-9')"
+  alvo="127.0.0.1:$porta2"
+  adb connect "$alvo" >/dev/null 2>&1 || true
+  if ! adb -s "$alvo" shell true >/dev/null 2>&1; then
+    falha "Não consegui conectar em $alvo. Confira a porta e rode de novo: tce celular"
+    return 1
+  fi
+  for c in "$@"; do adb -s "$alvo" shell "$c" >/dev/null 2>&1 || true; done
+  valor="$(adb -s "$alvo" shell "$conferir" 2>/dev/null | tr -d '\r[:space:]')"
+  adb disconnect "$alvo" >/dev/null 2>&1 || true
+  if [ "$valor" = "$esperado" ]; then
+    negrito "Pronto! A trava do Android está desligada (vale mesmo depois de reiniciar)."
+    echo "Já pode desligar a Depuração por Wi-Fi."
+    return 0
+  fi
+  falha "O Android não aceitou a mudança (ficou: ${valor:-vazio})."
+  return 1
+}
+
+cmd_celular() {  # passo a passo para o Android não fechar o Termux no meio
+  titulo "Para o Android não fechar o Termux no meio da transcrição"
+  if [ "$APARELHO" != "celular" ]; then
+    echo "Este passo é só para o celular (Termux)."
+    return 0
+  fi
+  local sdk versao marca r n
+  sdk="$(android_sdk)"; versao="$(getprop ro.build.version.release 2>/dev/null)"
+  marca="$(getprop ro.product.manufacturer 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+  echo "Este celular: ${marca:-?}, Android ${versao:-?}"
+  if [ -s "$TCE_DADOS/quedas.log" ]; then
+    n=$(wc -l < "$TCE_DADOS/quedas.log" | tr -d ' ')
+    echo "O Taqui já foi interrompido $n vez(es) aqui. A última:"
+    tail -1 "$TCE_DADOS/quedas.log" | sed 's/^/   /'
+  fi
+  echo
+  negrito "PASSO 1 - a trava do Android que fecha programas pesados"
+  if [ -z "$sdk" ] || [ "$sdk" -lt 31 ]; then
+    echo "Este Android não tem essa trava. Se o Termux fechar, é a bateria: veja o passo 2."
+  elif trava_desligada; then
+    echo "Já está desligada neste celular. Nada a fazer aqui."
+  elif [ "$sdk" -ge 34 ]; then
+    cat <<EOF
+É a causa mais comum do "[Process completed (signal 9)]" e do Termux sumir sozinho.
+ 1. Ligue as Opções do desenvolvedor (se ainda não estiverem ligadas):
+    Configurações > Sobre o telefone > toque 7 vezes em "Número da versão"
+    (Samsung: Sobre o telefone > Informações do software > Número de compilação;
+     Xiaomi, Redmi e Poco: toque 7 vezes na versão do MIUI/HyperOS)
+ 2. Configurações > Sistema > Opções do desenvolvedor
+    (Samsung: fica no fim das Configurações; Xiaomi: em Configurações adicionais)
+ 3. Ache "Desativar restrições de processos filhos" e LIGUE.
+    Não achou? Na lupa das Configurações, digite: processos filhos
+ Depois não desligue as Opções do desenvolvedor: se desligar, a trava volta.
+EOF
+    read -r -p "Abrir as Opções do desenvolvedor agora? [S/n] (A = não achei a opção) " r || r=n
+    case "${r:-s}" in
+      a|A) desligar_trava_adb "settings get global settings_enable_monitor_phantom_procs" "false" \
+             "settings put global settings_enable_monitor_phantom_procs false" ;;
+      n|N) ;;
+      *) abrir_tela_android android.settings.APPLICATION_DEVELOPMENT_SETTINGS \
+           || echo "Não consegui abrir: vá pelo caminho acima." ;;
+    esac
+  else
+    echo "No Android ${versao:-12/13} ela se desliga com um comando de depuração por Wi-Fi."
+    echo "O Taqui faz por você (uns 2 minutos, uma vez só; precisa de Wi-Fi)."
+    read -r -p "Fazer agora? [S/n] " r || r=n
+    case "${r:-s}" in
+      n|N) ;;
+      *) if [ "$sdk" -ge 32 ]; then
+           desligar_trava_adb "settings get global settings_enable_monitor_phantom_procs" "false" \
+             "settings put global settings_enable_monitor_phantom_procs false"
+         else
+           desligar_trava_adb "/system/bin/device_config get activity_manager max_phantom_processes" \
+             "2147483647" "/system/bin/device_config set_sync_disabled_for_tests persistent" \
+             "/system/bin/device_config put activity_manager max_phantom_processes 2147483647"
+           echo "(No Android 12 o sistema ainda pode fechar um processo que use muito o processador;"
+           echo " se acontecer, o Taqui tenta de novo sozinho com menos núcleos.)"
+         fi ;;
+    esac
+  fi
+  echo
+  negrito "PASSO 2 - bateria sem restrição para o Termux"
+  echo " Configurações > Apps > Termux > Bateria (ou \"Uso da bateria do app\") > Sem restrições"
+  case "$marca" in
+    *xiaomi*|*redmi*|*poco*)
+      echo " Xiaomi: na mesma tela do Termux, ligue \"Início automático\"; em \"Economia de bateria\""
+      echo " escolha \"Sem restrições\". Nos apps recentes, segure o Termux e toque no cadeado." ;;
+    *samsung*)
+      echo " Samsung: Configurações > Bateria > Limites de uso em segundo plano >"
+      echo " Apps que nunca entram em suspensão > adicione o Termux." ;;
+    *huawei*|*honor*)
+      echo " Huawei/Honor: Configurações > Bateria > Inicialização de apps > Termux:"
+      echo " gerenciar manualmente e ligue as três opções." ;;
+  esac
+  read -r -p "Abrir a tela do Termux nas Configurações agora? [S/n] " r || r=n
+  case "${r:-s}" in
+    n|N) ;;
+    *) abrir_tela_android android.settings.APPLICATION_DETAILS_SETTINGS package:com.termux \
+         || echo "Não consegui abrir: vá pelo caminho acima." ;;
+  esac
+  echo
+  negrito "PASSO 3 - durante a transcrição"
+  echo " - Não feche a notificação do Termux: é ela que mantém o Taqui vivo."
+  echo " - Pode apagar a tela e usar outros apps (inclusive o YouTube)."
+  echo " - Se parar mesmo assim: abra o Termux e rode tce continuar"
+  echo
+  read -r -p "Já fez os passos? (some a dica do início) [s/N] " r || r=n
+  case "${r:-n}" in s|S|sim) touch "$TCE_DADOS/celular_ok"; echo "Ok!" ;; esac
+  return 0
 }
 
 cmd_legenda() {
@@ -431,18 +646,35 @@ cmd_velocidade() {
   checar_instalacao
   local amostra="$TCE_DADOS/whisper.cpp/samples/jfk.wav"
   [ -f "$amostra" ] || { falha "Amostra não encontrada ($amostra). Rode: tce reparar"; return 1; }
-  local args=() nome arq nomes="tiny base small medium turbo turbo-q8 large"
+  local args=() nome arq nomes="$MODELO_AOVIVO tiny base small medium turbo turbo-q8 large" vistos=" "
   [ $# -gt 0 ] && nomes="$*"              # tce velocidade small  -> só os modelos pedidos
   for nome in $nomes; do
+    case "$vistos" in *" $nome "*) continue ;; esac
+    vistos="$vistos$nome "
     arq="$MODELOS_DIR/$(arquivo_modelo "$nome")"
     [ -s "$arq" ] && args+=("$nome=$arq")
   done
   [ ${#args[@]} -gt 0 ] || { falha "Nenhum modelo baixado. Rode: tce modelos baixar small"; return 1; }
+  # quantos núcleos usar: celulares têm núcleos rápidos e lentos; o teste escolhe o melhor
+  local n nucleos="" k saida melhor
+  n=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
+  for k in 2 4 6 8; do [ "$k" -le "$n" ] && nucleos="$nucleos $k"; done
+  [ "$(echo "$nucleos" | wc -w)" -ge 2 ] || nucleos=""
   titulo "Velocidade neste aparelho"
+  saida="$(mktemp)"
   if [ -n "${TCE_MOSTRAR_RESULTADO:-}" ]; then
-    motor velocidade --amostra "$amostra" "${args[@]}"
+    motor velocidade --amostra "$amostra" --nucleos "$nucleos" "${args[@]}" | tee "$saida"
   else
-    motor velocidade --amostra "$amostra" "${args[@]}" | grep -v '^RESULTADO'
+    motor velocidade --amostra "$amostra" --nucleos "$nucleos" "${args[@]}" | tee "$saida" \
+      | grep -v -E '^(RESULTADO|NUCLEOS|MELHOR_NUCLEOS) '
+  fi
+  melhor="$(awk '/^MELHOR_NUCLEOS /{print $2}' "$saida" | tail -1)"
+  rm -f "$saida"
+  if [ -n "$melhor" ] && [ "$melhor" != "$THREADS" ]; then
+    config_definir THREADS "$melhor"
+    negrito "Gravei na configuração: o Taqui passa a usar $melhor núcleos (antes: $THREADS)."
+  elif [ -n "$melhor" ]; then
+    echo "O Taqui já usa o melhor número de núcleos para este $APARELHO ($melhor)."
   fi
   echo
   echo "Ao vivo usa: $MODELO_AOVIVO    Versão fiel usa: $MODELO_FIEL"
@@ -798,6 +1030,7 @@ Taqui - transcrição de lives, vídeos e áudios (offline, grátis). Perfil: $T
   tce legenda LINK        legenda do YouTube em TXT (~1 min) + processos e votos no painel
   tce arquivo CAMINHO     áudio/vídeo que já está no $APARELHO
   tce fiel [SESSAO]       refaz a última live gravada com o modelo grande
+  tce continuar           continua a última transcrição que parou (de onde parou)
   tce nuvem LINK|ARQUIVO  transcrição integral no GitHub Actions (rápida)
   tce nuvem fiel          manda a última live gravada para a nuvem
   tce nuvem-configurar    liga a nuvem (uma vez só)
@@ -815,6 +1048,7 @@ Taqui - transcrição de lives, vídeos e áudios (offline, grátis). Perfil: $T
   tce atualizar           atualiza scripts e yt-dlp
   tce reparar             recompila o whisper.cpp (se der erro estranho)
   tce diagnostico         confere yt-dlp, YouTube, whisper e modelos
+  tce celular             passo a passo para o Android não fechar o Termux no meio
   tce pasta               mostra onde ficam os TXT
 
 Os TXT ficam em: $PASTA_SAIDA
@@ -825,11 +1059,15 @@ EOF
 }
 
 cmd_menu() {
+  [ -n "$(ls -A "$TCE_DADOS/andamento" 2>/dev/null)" ] && motor queda
   while true; do
     echo
     negrito "=============================================="
     if eh_geral; then negrito "  Taqui  (perfil: geral)"; else negrito "  Taqui  (perfil: TCE)"; fi
     negrito "=============================================="
+    if [ -s "$TCE_DADOS/ultimo_comando" ]; then
+      echo "  C) CONTINUAR - a última transcrição parou no meio: seguir de onde parou"
+    fi
     echo "  1) AO VIVO   - transcrever uma live agora (YouTube ou outro site)"
     echo "  2) GRAVADA   - transcrição integral de um vídeo (fiel)"
     echo "  3) NUVEM     - transcrição integral rápida no GitHub"
@@ -853,10 +1091,13 @@ cmd_menu() {
     echo "  9) Atualizar"
     echo " 10) Diagnóstico (testa o YouTube neste $APARELHO)"
     echo " 11) Testar a velocidade deste $APARELHO"
+    [ "$APARELHO" = "celular" ] && echo "  M) CELULAR  - para o Android não fechar o Termux no meio"
     echo " 12) Ajuda"
     echo "  0) Sair"
     read -r -p "Escolha: " op || exit 0
     case "$op" in
+      c|C) cmd_continuar ;;
+      m|M) cmd_celular ;;
       1) cmd_aovivo ;;
       2) cmd_gravada ;;
       3) cmd_nuvem ;;
@@ -899,6 +1140,8 @@ case "$cmd" in
   atualizar|update)           cmd_atualizar ;;
   reparar)                    cmd_reparar ;;
   diagnostico|diagnóstico)    cmd_diagnostico ;;
+  continuar|retomar|continua) cmd_continuar ;;
+  celular|android|bateria)    cmd_celular ;;
   pauta)                      cmd_pauta "$@" ;;
   filtro|filtros)             cmd_filtro "$@" ;;
   relatorias|relatoria|processos|analisar) cmd_relatorias "$@" ;;

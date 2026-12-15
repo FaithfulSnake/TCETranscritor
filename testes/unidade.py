@@ -363,10 +363,78 @@ for texto, esperado in [("processo 3858 de 2025,", [("3858", "2025")]),
                         ("processos 3333 de 2025 e 4444 de 2025 foram", [("3333", "2025"), ("4444", "2025")]),
                         ("processo 78 91, barra 25.", [("7891", "2025")]),
                         ("processo 69 63/2020, recurso", [("6963", "2020")]),
-                        ("processo, o de numero 3923, a auditoria", [("3923", "")])]:
+                        ("processo, o de numero 3923, a auditoria", [("3923", "")]),
+                        # jeitos reais das legendas do YouTube e do Whisper nas sessões de nov/dez 2026
+                        ("processo 5717 2025, conta de gestores", [("5717", "2025")]),
+                        ("processo 8514 2021, oriundo do instituto", [("8514", "2021")]),
+                        ("processo 30912025 que trata da prestacao", [("3091", "2025")]),
+                        ("processo 73612025, que trata de uma tomada", [("7361", "2025")]),
+                        ("processo 625125. cuidam os autos", [("6251", "2025")]),
+                        ("processo 329624 x", [("3296", "2024")]),
+                        ("processo 5734/219. trata-se", [("5734", "2019")]),
+                        ("processo 3938/220, tomada de conta", [("3938", "2020")]),
+                        ("processo 5734 barra 219 x", [("5734", "2019")]),
+                        ("processo 5053, bar 2017, prestacao", [("5053", "2017")]),
+                        ("processo 32,95 de 2025, camara municipal", [("3295", "2025")]),
+                        ("processo 33 13 2025, que trata", [("3313", "2025")]),
+                        ("processo 3000 e 3006 2025. cuida-se", [("3000", "2025"), ("3006", "2025")]),
+                        ("processo 2345 2000 reais", [("2345", "")]),
+                        ("processo 46 2026, uma representacao", [("46", "2026")]),
+                        ("processo 2708. embargo", [("2708", "")])]:
     i = texto.index(" ")
     lidos = [(n, a) for n, a, _ in m._ler_numeros(texto, i)]
     checar(f"'{texto}' -> {esperado}", lidos == esperado, lidos)
+for dig, esperado in [("30912025", ("3091", "2025")), ("5734219", ("5734", "2019")), ("625125", ("6251", "2025")),
+                      ("1093011", ("10930", "2011")), ("88525", None), ("3313", None), ("123456789", None)]:
+    checar(f"ano grudado: {dig} -> {esperado}", m._separar_colado(dig) == esperado, m._separar_colado(dig))
+
+print("== pauta corrige o número mal ouvido (sem errar para outro)")
+ITENS = [{"num": "3858", "ano": "2025", "rotulo": "3858/2025", "municipio": "Bacabal", "nomes": ["Maria das Gracas"]},
+         {"num": "3868", "ano": "2025", "rotulo": "3868/2025", "municipio": "Caxias", "nomes": []},
+         {"num": "4517", "ano": "2025", "rotulo": "4517/2025", "municipio": "Timon", "nomes": []}]
+achou = lambda num, ano, trecho="": (m._item_da_pauta(num, ano, ITENS, trecho) or {}).get("rotulo")
+checar("número exato sem ano: acha", achou("4517", "") == "4517/2025", achou("4517", ""))
+checar("um algarismo errado, mesmo ano: acha", achou("4571", "2025") == "4517/2025", achou("4571", "2025"))
+checar("um algarismo errado e sem ano: só com o município dito logo depois",
+       achou("3888", "") is None and achou("3888", "", "processo 3888, contas do municipio de bacabal") == "3858/2025",
+       (achou("3888", ""), achou("3888", "", "processo 3888, contas do municipio de bacabal")))
+checar("parecido com dois itens e o município não decide: não chuta",
+       achou("3878", "", "processo 3878, contas de governo") is None, achou("3878", "", "processo 3878, contas de governo"))
+checar("ano mal ouvido, número exato, município confirma",
+       achou("4517", "2024", "processo 4517 de 2024, prefeitura de timon") == "4517/2025")
+checar("ano mal ouvido sem confirmação: não chuta", achou("4517", "2024") is None)
+pa = m.Pauta(os.path.join(tempfile.mkdtemp(), "pauta.json"))
+pa.definir("1. Processo nº 3091/2025 – Prestação de contas anual de governo de Bacabal.")
+avs = pa.analisar([(300, "Processo 30912025 que trata da prestação de contas anual")])
+checar("pauta reconhece '30912025' como 3091/2025 (forte)",
+       [(a["rotulo"], a["forca"]) for a in avs] == [("3091/2025", "forte")], [(a["rotulo"], a["forca"]) for a in avs])
+avs = pa.analisar([(900, "multa de R$ 30.912.025,00 ao responsável")])
+checar("valor em reais com os mesmos algarismos não vira o processo", not avs, avs)
+
+rp = m.Relatorias("")
+pp = m.Pauta(os.path.join(tempfile.mkdtemp(), "pauta.json"))
+pp.definir("1. Processo nº 3858/2025 – Contas de governo do município de Bacabal.\n"
+           "2. Processo nº 4517/2025 – Tomada de contas de Timon.")
+rp.analisar([(0, "Processo 3888, aposentadoria de servidor do instituto de previdência, com parecer favorável da "
+                 "unidade técnica, voto pelo registro. Processo 3858 de 2025, contas de "
+                 "governo do município de Bacabal, exercício 2024.")], (), pp)
+checar("o município do processo seguinte não 'corrige' o anterior (3888 continua 3888)",
+       [x["rotulo"] for x in rp.lista] == ["3888", "3858/2025"], [x["rotulo"] for x in rp.lista])
+rp2 = m.Relatorias("")
+rp2.analisar([(0, "Próximo processo. Processo 3888, contas de governo do município de Bacabal, exercício 2024.")], (), pp)
+checar("número mal ouvido sem ano + município da pauta logo depois: vira o da pauta",
+       [x["rotulo"] for x in rp2.lista] == ["3858/2025"], [x["rotulo"] for x in rp2.lista])
+
+print("== relatorias: apensados e números com o ano grudado nas sessões reais")
+ra = m.Relatorias("")
+ra.analisar([(0, "O último processo desta relatoria é o processo 3480 2025. Aí eles estão a pensar os processos "
+                 "5527/2024. eh, que é uma representação e o processo de número 630 2024, que é uma denúncia, "
+                 "prestação de conta anual de gestores da Câmara Municipal de Itapecuru."),
+             (30, "Voto pelo julgamento regular com ressalvas das contas. É como voto."),
+             (60, "Processo 30912025 que trata da prestação de contas anual de governo de Bacabal, exercício 2024."),
+             (90, "Voto pela emissão de parecer prévio pela aprovação das contas. É como voto.")])
+checar("apensados (630/2024) ficam dentro do 3480/2025; '30912025' vira 3091/2025",
+       [x["rotulo"] for x in ra.lista] == ["3480/2025", "3091/2025"], [x["rotulo"] for x in ra.lista])
 
 print("== relatorias: separar os processos do jeito que são chamados")
 rf = m.Relatorias("")
@@ -961,6 +1029,313 @@ else:
            r.returncode == 0 and "[sem fala" not in texto and "Procurando" not in r.stderr + r.stdout, texto[:400])
     os.environ.pop("FALSO_VAD", None)
     os.environ.pop("FALSO_LOG", None)
+
+print("== quedas: o Android mata o whisper ou fecha o Termux no meio")
+if not ffmpeg:
+    print("  (sem ffmpeg: pulei)")
+else:
+    import signal as _sinal
+    q = tempfile.mkdtemp()
+    audio_q = os.path.join(q, "sessao.m4a")
+    subprocess.run([ffmpeg, "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                    "sine=frequency=300:sample_rate=16000:duration=150", "-c:a", "aac", audio_q], check=True)
+    modelo_q = os.path.join(q, "ggml-small-q8_0.bin")
+    open(modelo_q, "wb").write(b"0")
+
+    def motor_q(nome, *extra, amb=None, esperar=True):
+        dq = os.path.join(q, nome)
+        cmd = [sys.executable, MOTOR, "arquivo", audio_q, "--whisper", wf, "--modelo", modelo_q,
+               "--dados", os.path.join(dq, "dados"), "--pasta-saida", os.path.join(dq, "saida"),
+               "--painel", "nao", "--titulo", "Sessão longa", "--bloco", "30", "--do-inicio",
+               "--threads", "4", "--vad-modelo", "", *extra]
+        env = {**os.environ, "TCE_NOTIFICAR": "0", "TCE_SEM_ATUALIZAR": "1",
+               "FALSO_FALHAR_CONT": os.path.join(dq, "falhas"), **(amb or {})}
+        env.pop("FALSO_VAD", None)
+        os.makedirs(dq, exist_ok=True)
+        if esperar:
+            return subprocess.run(cmd, capture_output=True, text=True, timeout=300, env=env)
+        return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+
+    def registros(nome):
+        return glob.glob(os.path.join(q, nome, "dados", "andamento", "*.json"))
+
+    def esperar_pos(nome, minimo, limite=60):
+        fim = time.time() + limite
+        while time.time() < fim:
+            for c in registros(nome):
+                try:
+                    if float(json.load(open(c)).get("pos") or 0) > minimo:
+                        return True
+                except (OSError, ValueError):
+                    pass
+            time.sleep(0.2)
+        return False
+
+    def queda(nome):
+        return subprocess.run([sys.executable, MOTOR, "queda", "--dados", os.path.join(q, nome, "dados")],
+                              capture_output=True, text=True, timeout=60)
+
+    # 1) o terminal some no meio (o Android matou o bash): salva, encerra e avisa na próxima vez
+    p = motor_q("q1", amb={"FALSO_LENTO": "1.0"}, esperar=False)
+    andou = esperar_pos("q1", 20)
+    p.send_signal(_sinal.SIGHUP)
+    try:
+        saida1 = p.communicate(timeout=60)[0]
+    except subprocess.TimeoutExpired:
+        p.kill()
+        saida1 = p.communicate()[0]
+    regs = registros("q1")
+    reg = json.load(open(regs[0])) if regs else {}
+    checar("Termux fechado no meio: o Taqui salva e encerra sozinho",
+           andou and p.returncode == 2 and "Traceback" not in saida1, (p.returncode, saida1[-500:]))
+    checar("e deixa anotado por que parou", "fechado no meio" in reg.get("motivo", "") and reg.get("pos"), reg)
+    txt_q = (glob.glob(os.path.join(q, "q1", "saida", "*.txt")) or [""])[0]
+    texto_q = open(txt_q, encoding="utf-8").read() if txt_q else ""
+    checar("o TXT diz como continuar", "tce continuar" in texto_q, texto_q[-300:])
+    r = queda("q1")
+    checar("na próxima vez avisa que parou de repente e como continuar",
+           "parou de repente" in r.stdout and "fechado no meio" in r.stdout and "tce continuar" in r.stdout
+           and "Sessão longa" in r.stdout, r.stdout[-600:])
+    log_q = os.path.join(q, "q1", "dados", "quedas.log")
+    checar("avisa uma vez só e guarda no histórico",
+           not registros("q1") and queda("q1").stdout.strip() == ""
+           and os.path.exists(log_q) and len(open(log_q).readlines()) == 1, registros("q1"))
+
+    # 2) o Android mata o próprio Taqui (SIGKILL): ninguém salva nada; a próxima vez descobre
+    p = motor_q("q1", amb={"FALSO_LENTO": "1.0"}, esperar=False)
+    andou = esperar_pos("q1", float(reg.get("pos") or 0) + 20)
+    p.kill()
+    p.communicate(timeout=30)
+    checar("morto sem aviso (SIGKILL): o registro fica para trás", andou and len(registros("q1")) == 1)
+    r = queda("q1")
+    checar("e a próxima vez avisa que parou de repente", "parou de repente" in r.stdout
+           and ("fechou o Termux" in r.stdout or "fechado de repente" in r.stdout), r.stdout[-500:])
+    # 3) continuar: termina de onde parou, sem buraco
+    r = motor_q("q1")
+    texto_q = open(txt_q, encoding="utf-8").read() if txt_q else ""
+    tempos_q = sorted(set(re.findall(r"^\[(\d\d:\d\d:\d\d)\] Senhor", texto_q, re.M)))
+    checar("continuando, a transcrição termina (até o fim do áudio)",
+           r.returncode == 0 and tempos_q and tempos_q[-1] >= "00:02:00" and "Fim. 00:02:30 de áudio" in texto_q,
+           (r.returncode, tempos_q[-3:], (r.stdout + r.stderr)[-400:]))
+    checar("e não sobra registro de transcrição em andamento", not registros("q1"), registros("q1"))
+
+    # 4) registro de outra transcrição ainda rodando (outra janela): não avisa à toa
+    dq5 = os.path.join(q, "q5", "dados")
+    os.makedirs(os.path.join(dq5, "andamento"))
+    viva = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "motor.py"])
+    m.salvar_json(os.path.join(dq5, "andamento", f"{viva.pid}.json"),
+                  {"pid": viva.pid, "cmd": "aovivo", "inicio": time.time(), "batida": time.time()})
+    checar("outra transcrição ainda rodando: não avisa queda", m.checar_queda(dq5, mostrar=False) == []
+           and len(os.listdir(os.path.join(dq5, "andamento"))) == 1)
+    viva.kill()
+    viva.wait()
+    achou = m.checar_queda(dq5, mostrar=False)
+    checar("quando ela morre, avisa", len(achou) == 1 and achou[0]["cmd"] == "aovivo", achou)
+    if m._hora_boot() is not None:
+        m.salvar_json(os.path.join(dq5, "andamento", "999999.json"),
+                      {"pid": viva.pid, "cmd": "gravada", "inicio": time.time() - 3600,
+                       "batida": time.time() - 600, "boot": m._hora_boot() - 86400})
+        achou = m.checar_queda(dq5, mostrar=False)
+        checar("se o aparelho reiniciou, diz isso", achou and "reiniciou" in achou[0]["motivo"], achou)
+
+    # 5) o Android mata o whisper: tenta o trecho de novo com menos núcleos
+    nucleos = os.path.join(q, "nucleos.log")
+    r = motor_q("q6", amb={"FALSO_FALHAR": "3", "FALSO_THREADS_LOG": nucleos, "TCE_ESPERA_REPETIR": "0.1 0.1"})
+    ts = open(nucleos).read().split() if os.path.exists(nucleos) else []
+    checar("whisper morto 3 vezes: tenta de novo e termina", r.returncode == 0
+           and "o whisper parou neste trecho" in r.stdout and "Traceback" not in r.stderr,
+           (r.returncode, (r.stdout + r.stderr)[-600:]))
+    checar("e passa a usar metade dos núcleos", ts[:4] == ["4", "4", "2", "2"] and set(ts[4:]) == {"2"}, ts[:8])
+    r = motor_q("q7", amb={"FALSO_FALHAR": "1000", "TCE_ESPERA_REPETIR": "0.1 0.1"})
+    checar("whisper morto sempre: para com calma e explica como continuar", r.returncode == 2
+           and "tce continuar" in r.stdout + r.stderr and "encerrou o whisper" in r.stdout + r.stderr
+           and "Traceback" not in r.stdout + r.stderr, (r.returncode, (r.stdout + r.stderr)[-600:]))
+
+    # 6) erro inesperado: o detalhe vai para um arquivo
+    os.environ["TCE_DADOS"] = os.path.join(q, "erro")
+    try:
+        raise ValueError("teste de erro")
+    except ValueError as e:
+        cam = m.registrar_erro(e)
+    os.environ.pop("TCE_DADOS", None)
+    conteudo = open(cam, encoding="utf-8").read() if cam else ""
+    checar("erro inesperado: o detalhe fica em erros.log", "ValueError: teste de erro" in conteudo
+           and "Taqui" in conteudo, conteudo[-300:])
+
+print("== tce continuar e tce celular (o comando do Termux)")
+bash = shutil.which("bash")
+if not (ffmpeg and bash):
+    print("  (sem ffmpeg ou bash: pulei)")
+else:
+    casa = tempfile.mkdtemp()
+    dados_t = os.path.join(casa, "dados")
+    bin_t = os.path.join(dados_t, "bin")
+    os.makedirs(bin_t)
+    os.makedirs(os.path.join(dados_t, "modelos"))
+    for nome in ("ggml-large-v3-turbo-q5_0.bin", "ggml-small-q8_0.bin", "ggml-silero-v6.2.0.bin"):
+        open(os.path.join(dados_t, "modelos", nome), "wb").write(b"0")
+    shutil.copy(wf, os.path.join(bin_t, "whisper-cli"))
+    adb_log, am_log = os.path.join(casa, "adb.log"), os.path.join(casa, "am.log")
+
+    def falso(nome, corpo):
+        c = os.path.join(bin_t, nome)
+        with open(c, "w", encoding="utf-8") as f:
+            f.write(f"#!{bash}\n{corpo}\n")
+        os.chmod(c, 0o755)
+    falso("getprop", 'case "$1" in ro.build.version.sdk) echo "${FALSO_SDK:-}" ;; '
+                     'ro.build.version.release) echo "${FALSO_REL:-}" ;; '
+                     'ro.product.manufacturer) echo "${FALSO_MARCA:-}" ;; '
+                     'persist.sys.fflag.override.settings_enable_monitor_phantom_procs) echo "${FALSO_TRAVA:-}" ;; esac')
+    falso("am", f'echo "$*" >> "{am_log}"')
+    feito = os.path.join(casa, "adb-feito")
+    falso("adb", f'''echo "$*" >> "{adb_log}"
+case "$1" in
+  pair) echo "Successfully paired to $2 [guid=adb-teste]" ;;
+  connect) echo "connected to $2" ;;
+  -s) shift 2; [ "$1" = shell ] && shift
+      case "$*" in
+        *"settings get global settings_enable_monitor_phantom_procs"*) [ -f "{feito}" ] && echo false || echo null ;;
+        *"settings put global settings_enable_monitor_phantom_procs false"*) touch "{feito}" ;;
+        *"get activity_manager max_phantom_processes"*) [ -f "{feito}" ] && echo 2147483647 || echo null ;;
+        *"put activity_manager max_phantom_processes 2147483647"*) touch "{feito}" ;;
+      esac ;;
+esac
+exit 0''')
+
+    def tce(*args, entrada="", termux=True, amb=None):
+        env = {**os.environ, "HOME": casa, "TCE_DADOS": dados_t, "TCE_APP": RAIZ,
+               "TCE_CONFIG": os.path.join(casa, "sem-config"), "TCE_PAINEL": "nao", "TCE_ABRIR_PAINEL": "0",
+               "TCE_NOTIFICAR": "0", "TCE_SEM_ATUALIZAR": "1", "TCE_ESPERA_REPETIR": "0.1 0.1",
+               "PREFIX": "/data/data/com.termux/files/usr" if termux else "",
+               "FALSO_FALHAR_CONT": os.path.join(casa, "falhas"), **(amb or {})}
+        for k in ("FALSO_VAD", "TCE_THREADS", "TCE_VAD", "TCE_WHISPER", "TCE_SAIDA"):
+            env.pop(k, None)
+        return subprocess.run([bash, os.path.join(RAIZ, "tce", "tce"), *args], input=entrada,
+                              capture_output=True, text=True, timeout=300, env=env)
+
+    r = tce("continuar")
+    checar("tce continuar sem nada parado: diz que não há o que continuar",
+           "Nada para continuar" in r.stdout, r.stdout + r.stderr)
+    audio_t = os.path.join(casa, "minha audiência.m4a")
+    shutil.copy(audio_q, audio_t)
+    r = tce("arquivo", audio_t, "--do-inicio", amb={"FALSO_FALHAR": "1000", "FALSO_SDK": "34"})
+    lembrete = os.path.join(dados_t, "ultimo_comando")
+    lembrado = open(lembrete).read() if os.path.exists(lembrete) else ""
+    checar("transcrição que parou fica lembrada (com o caminho certo)",
+           r.returncode != 0 and lembrado.startswith("arquivo ") and "minha" in lembrado, (r.returncode, lembrado))
+    checar("no celular com Android 14, a dica do tce celular aparece",
+           "tce celular" in r.stdout, r.stdout[:600])
+    r = tce(entrada="0\n")
+    checar("o menu oferece CONTINUAR", "C) CONTINUAR" in r.stdout and "M) CELULAR" in r.stdout, r.stdout[:900])
+    r = tce("continuar")
+    saidas_t = glob.glob(os.path.join(casa, "TCE-Transcricoes", "*.txt"))
+    texto_t = open(saidas_t[0], encoding="utf-8").read() if saidas_t else ""
+    checar("tce continuar termina a transcrição",
+           r.returncode == 0 and "Continuando de onde parou" in r.stdout and "Fim." in texto_t,
+           (r.returncode, (r.stdout + r.stderr)[-600:]))
+    checar("e depois não oferece mais continuar", not os.path.exists(lembrete)
+           and "C) CONTINUAR" not in tce(entrada="0\n").stdout)
+
+    r = tce("celular", entrada="n\nn\ns\n", amb={"FALSO_SDK": "34", "FALSO_REL": "14", "FALSO_MARCA": "samsung"})
+    checar("tce celular no Android 14: ensina a opção das Opções do desenvolvedor",
+           "Desativar restrições de processos filhos" in r.stdout and "Samsung" in r.stdout
+           and os.path.exists(os.path.join(dados_t, "celular_ok")), r.stdout[-900:])
+    r = tce("arquivo", audio_t, "--do-inicio", "--refazer", amb={"FALSO_SDK": "34"})
+    checar("depois de feito, a dica some", "rode uma vez: tce celular" not in r.stdout, r.stdout[:400])
+    os.remove(os.path.join(dados_t, "celular_ok"))
+    r = tce("celular", entrada="\n\nn\n", amb={"FALSO_SDK": "35", "FALSO_REL": "15"})
+    am = open(am_log).read() if os.path.exists(am_log) else ""
+    checar("e abre as telas certas das Configurações",
+           "APPLICATION_DEVELOPMENT_SETTINGS" in am and "package:com.termux" in am, am)
+    r = tce("celular", entrada="n\nn\nn\n", amb={"FALSO_SDK": "34", "FALSO_TRAVA": "false"})
+    checar("se a trava já está desligada, diz isso", "Já está desligada" in r.stdout, r.stdout[:500])
+    r = tce("celular", entrada="s\n37123\n123456\n40001\nn\nn\n", amb={"FALSO_SDK": "33", "FALSO_REL": "13"})
+    adb = open(adb_log).read() if os.path.exists(adb_log) else ""
+    checar("Android 13: desliga a trava pela depuração por Wi-Fi, sozinho",
+           "Pronto! A trava do Android está desligada" in r.stdout
+           and "pair 127.0.0.1:37123 123456" in adb
+           and "settings put global settings_enable_monitor_phantom_procs false" in adb, (r.stdout[-700:], adb))
+    os.remove(feito)
+    r = tce("celular", entrada="s\n37123\n123456\n40001\nn\nn\n", amb={"FALSO_SDK": "31", "FALSO_REL": "12"})
+    adb = open(adb_log).read()
+    checar("Android 12: usa o limite de processos (device_config)",
+           "Pronto!" in r.stdout and "max_phantom_processes 2147483647" in adb, r.stdout[-500:])
+    r = tce("celular", entrada="n\nn\n", amb={"FALSO_SDK": "30", "FALSO_REL": "11"})
+    checar("Android 11 ou mais antigo: não tem a trava, só a bateria",
+           "não tem essa trava" in r.stdout and "Sem restrições" in r.stdout, r.stdout[-500:])
+    r = tce("celular", termux=False)
+    checar("fora do celular: explica que é só para o Termux", "só para o celular" in r.stdout, r.stdout)
+
+print("== velocidade: modelo mais leve quando a live atrasa e núcleos certos")
+if not ffmpeg:
+    print("  (sem ffmpeg: pulei)")
+else:
+    v = tempfile.mkdtemp()
+
+    def esparso(nome, mb=11):
+        c = os.path.join(v, nome)
+        with open(c, "wb") as f:
+            f.truncate(mb * 1_000_000)
+        return c
+    small = esparso("ggml-small-q8_0.bin")
+    turbo = esparso("ggml-large-v3-turbo-q5_0.bin")
+    checar("sem o base baixado, não há modelo menor para o small", m.modelo_menor(small) is None)
+    base = esparso("ggml-base-q8_0.bin")
+    checar("small -> base; turbo -> small; base e tiny: não descem mais",
+           m.modelo_menor(small) == base and m.modelo_menor(turbo) == small
+           and m.modelo_menor(base) is None and m.modelo_menor(esparso("ggml-tiny-q8_0.bin")) is None)
+    pcm_v = os.path.join(v, "audio16k.pcm")
+    subprocess.run([ffmpeg, "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                    "sine=frequency=300:sample_rate=16000:duration=120", "-f", "s16le", "-ac", "1",
+                    "-ar", "16000", pcm_v], check=True)
+
+    class CapturaAtrasada:
+        ativa = True
+
+        def segundos_gravados(self):
+            return 10_000.0          # a live está muito na frente do que já foi transcrito
+    args_log = os.path.join(v, "args.log")
+    os.environ["FALSO_ARGS_LOG"] = args_log
+    w = m.Whisper(wf, small, None, 2, "pt", ["-bs", "1", "-nf"])
+    txt_v = os.path.join(v, "ao vivo.txt")
+    esc = m.Escritor(txt_v, ["cabeçalho"], None)
+    m.transcrever(m.FontePCM(pcm_v, 0.0), w, esc, m.Estado(None), sessao=v, bloco=25.0, ao_vivo=True,
+                  captura=CapturaAtrasada(), mostrar_texto=False)
+    esc.fechar()
+    os.environ.pop("FALSO_ARGS_LOG", None)
+    texto_v = open(txt_v, encoding="utf-8").read()
+    usados = [l.split(" -m ")[1].split()[0] if " -m " in l else l.split()[1] for l in open(args_log)]
+    checar("live atrasando: passa sozinho para o modelo base (e anota no TXT)",
+           w.modelo == base and "daqui em diante o Taqui usa o modelo base-q8_0" in texto_v
+           and os.path.basename(usados[0]) == "ggml-small-q8_0.bin"
+           and os.path.basename(usados[-1]) == "ggml-base-q8_0.bin", (w.modelo, usados, texto_v[-400:]))
+    checar("e troca uma vez só (não fica pulando de modelo)", texto_v.count("daqui em diante") == 1)
+
+    # tce velocidade: escolhe os núcleos e grava na configuração
+    if (os.cpu_count() or 1) >= 4 and shutil.which("bash"):
+        casa_v = tempfile.mkdtemp()
+        dados_v = os.path.join(casa_v, "dados")
+        os.makedirs(os.path.join(dados_v, "bin"))
+        os.makedirs(os.path.join(dados_v, "modelos"))
+        os.makedirs(os.path.join(dados_v, "whisper.cpp", "samples"))
+        shutil.copy(wf, os.path.join(dados_v, "bin", "whisper-cli"))
+        shutil.copy(small, os.path.join(dados_v, "modelos", "ggml-small-q8_0.bin"))
+        subprocess.run([ffmpeg, "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                        "sine=frequency=300:sample_rate=16000:duration=11", "-ac", "1", "-ar", "16000",
+                        os.path.join(dados_v, "whisper.cpp", "samples", "jfk.wav")], check=True)
+        conf = os.path.join(casa_v, "config")
+        env_v = {**os.environ, "HOME": casa_v, "TCE_DADOS": dados_v, "TCE_APP": RAIZ, "TCE_CONFIG": conf,
+                 "PREFIX": "", "FALSO_ESPERA_POR_NUCLEO": "2=1.2 4=0.1 6=0.6 8=0.9"}
+        for k in ("TCE_THREADS", "TCE_VAD", "TCE_WHISPER"):
+            env_v.pop(k, None)
+        open(conf, "w").write("THREADS=2\n")
+        r = subprocess.run(["bash", os.path.join(RAIZ, "tce", "tce"), "velocidade"], capture_output=True,
+                           text=True, timeout=300, env=env_v)
+        checar("tce velocidade: testa os núcleos e grava o mais rápido",
+               "4 núcleos" in r.stdout and "Gravei na configuração" in r.stdout
+               and "THREADS=4" in open(conf).read(), (r.stdout + r.stderr)[-800:])
+    else:
+        print("  (menos de 4 núcleos aqui: pulei o teste dos núcleos)")
 
 # o JavaScript do painel não tem erro de sintaxe
 script = re.search(r"<script>(.*?)</script>", m.PAINEL_HTML, re.S)
